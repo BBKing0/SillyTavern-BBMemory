@@ -1,4 +1,4 @@
-import { getUserLocalForage, initializeUserStorage } from './user-storage.js';
+import { getUserLocalForage } from './user-storage.js';
 /**
  * memory-slots.js —— BB-Memory 存档槽管理
  *
@@ -13,10 +13,10 @@ import { getUserLocalForage, initializeUserStorage } from './user-storage.js';
  * - 此举大幅减小聊天文件体积，并消除存档操作中的 saveChat 阻塞
  */
 
-import { getSettings, updateSettings } from './memory-store.js';
+import { getSettings, updateSettings, saveChatMetadata as saveChatMeta } from './memory-store.js';
 import {
     buildVectorPack,
-    countEmbeddingRefs,
+    countEmbeddingRefs, hydrateCollectionEmbeddings,
     importVectorPack,
     normalizeDataEmbeddingsToRefs,
     stripRuntimeEmbeddings,
@@ -257,17 +257,17 @@ async function writeAllPillarData(chatId, data) {
     await importVectorPack(chatId, data?.vectorPack);
     await normalizeDataEmbeddingsToRefs(chatId, normalized);
     const clean = stripRuntimeEmbeddings(normalized);
-    await Promise.all([
-        lf.setItem(NPC_KEY + chatId, clean.npc),
-        lf.setItem(ITEM_KEY + chatId, clean.items),
-        lf.setItem(MILESTONE_KEY + chatId, clean.milestones),
-        lf.setItem(TIMELINE_KEY + chatId, clean.timeline),
-        lf.setItem(MEMORY_KEY + chatId, clean.memories),
-        lf.removeItem(LEGACY_THREAD_KEY + chatId),
-        lf.setItem(MAP_KEY + chatId, clean.map),
-        lf.setItem(CLUE_BOARD_KEY + chatId, clean.clueBoard),
-        lf.setItem(REALTIME_KEY + chatId, clean.realtime),
-    ]);
+    const {readLibrary,commitLibrary}=await import('./library-ops.js');
+    const prev=await readLibrary(chatId);
+    const {groups,checkCollection}=await import('./protection.js');
+    let restore=false;
+    try{for(const k of groups)checkCollection(k,prev[k],clean[k]);}
+    catch(e){
+        if(!globalThis.confirm?.(e.message+'。此槽会替换当前人工保护内容。确认仍要切换并载入槽内版本？'))throw e;
+        restore=true;
+    }
+    await commitLibrary(chatId,prev,clean,{restore,undo:false});
+    await lf.removeItem(LEGACY_THREAD_KEY+chatId);
 }
 
 function normalizeMapData(map) {
@@ -281,12 +281,21 @@ function normalizeMapData(map) {
 
 function normalizeClueBoardData(board) {
     return clonePlain({
+        ...board,
         nodes: Array.isArray(board?.nodes) ? board.nodes : [],
         connections: Array.isArray(board?.connections) ? board.connections : [],
         updatedAt: board?.updatedAt || 0,
     });
 }
 
+function missingGroups(raw){
+    const v=raw?.data||raw;
+    return v?._missingCollections||Object.entries({
+        npc:v.npc,items:v.items,milestones:v.milestones??(looksLikeLegacyMilestoneList(v.timeline)?v.timeline:null),
+        timeline:looksLikeLegacyMilestoneList(v.timeline)?v.threads:v.timeline??v.threads,
+        memories:Array.isArray(v)?v:v.memories,map:v.map??v.mapData,clueBoard:v.clueBoard??v.clues,realtime:v.realtime
+    }).filter(([,value])=>value==null).map(([k])=>k);
+}
 function normalizeSlotData(raw) {
     if (raw?.schema === 'bb-memory-vector-ref-v1' && raw.data && typeof raw.data === 'object') {
         const data = normalizeSlotData(raw.data);
@@ -529,7 +538,7 @@ export async function saveToSlot(charId, chatId, slotName, options = {}) {
     if (syncCloud) {
         dataSynced = await pushSlotDataToChatMetadata(charId, slotName, cleanData, options.context || null);
         indexSynced = await syncSlotIndexToChatMetadata(charId);
-        jsonSize = JSON.stringify(buildCloudSlotPayload(cleanData)).length;
+        jsonSize = new Blob([JSON.stringify(buildCloudSlotPayload(cleanData))]).size;
     }
 
     return {
@@ -538,6 +547,7 @@ export async function saveToSlot(charId, chatId, slotName, options = {}) {
         cloudSynced: indexSynced,
         cloudDataSynced: dataSynced,
         cloudDataSize: jsonSize,
+        cloudDataLimit: getSlotDataSizeLimit(),
         embeddingsIncluded: false,
         embeddingCount: countSlotEmbeddings(cleanData),
     };
@@ -596,7 +606,7 @@ export async function cloneSlot(charId, sourceSlotName, targetSlotName, options 
     if (syncCloud) {
         dataSynced = await pushSlotDataToChatMetadata(charId, targetName, cleanData, options.context || null);
         indexSynced = await syncSlotIndexToChatMetadata(charId);
-        jsonSize = JSON.stringify(buildCloudSlotPayload(cleanData)).length;
+        jsonSize = new Blob([JSON.stringify(buildCloudSlotPayload(cleanData))]).size;
     }
 
     return {
@@ -607,6 +617,7 @@ export async function cloneSlot(charId, sourceSlotName, targetSlotName, options 
         cloudSynced: indexSynced,
         cloudDataSynced: dataSynced,
         cloudDataSize: jsonSize,
+        cloudDataLimit: getSlotDataSizeLimit(),
         embeddingsIncluded: false,
         embeddingCount: countSlotEmbeddings(cleanData),
     };
@@ -640,65 +651,10 @@ export async function loadFromSlot(charId, chatId, slotName, options = {}) {
     // 兼容旧格式（扁平记忆数组）和新格式（五柱对象，v8.9.0 含地图/线索板）
     let data = normalizeSlotData(raw);
 
-    // 检查当前聊天是否已有数据，仅在有冲突风险时重新生成 ID
-    const currentData = await readAllPillarData(chatId);
-    const hasExistingData = currentData.npc.length > 0 || currentData.items.length > 0 ||
-        currentData.milestones.length > 0 || currentData.timeline.length > 0 || currentData.memories.length > 0 ||
-        Object.keys(currentData.map.locations || {}).length > 0 ||
-        currentData.clueBoard.nodes.length > 0 ||
-        (currentData.realtime?.length || 0) > 0;
-
-    if (hasExistingData && options.preserveIds !== true) {
-        const oldIds = {
-            npc: data.npc.map(e => e.id),
-            item: data.items.map(e => e.id),
-            milestone: data.milestones.map(e => e.id),
-            mem: data.memories.map(e => e.id),
-            timeline: data.timeline.map(e => e.id),
-        };
-
-        const now = Date.now();
-        const newId = (i) => `bb_${now + i}_${Math.random().toString(36).slice(2, 7)}`;
-        data.npc = data.npc.map((e, i) => ({ ...e, id: newId(i) }));
-        data.items = data.items.map((e, i) => ({ ...e, id: newId(i + data.npc.length) }));
-        data.milestones = data.milestones.map((e, i) => ({ ...e, id: newId(i + data.npc.length + data.items.length) }));
-        data.memories = data.memories.map((e, i) => ({ ...e, id: newId(i + data.npc.length + data.items.length + data.milestones.length) }));
-        data.timeline = data.timeline.map((e, i) => ({ ...e, id: newId(i + data.npc.length + data.items.length + data.milestones.length + data.memories.length) }));
-        // v8.9.0 重映射时间线与线索板引用，修复 ID 重生后引用断裂
-        const idMaps = {
-            npc: new Map(oldIds.npc.map((id, i) => [id, data.npc[i]?.id])),
-            item: new Map(oldIds.item.map((id, i) => [id, data.items[i]?.id])),
-            milestone: new Map(oldIds.milestone.map((id, i) => [id, data.milestones[i]?.id])),
-            mem: new Map(oldIds.mem.map((id, i) => [id, data.memories[i]?.id])),
-            timeline: new Map(oldIds.timeline.map((id, i) => [id, data.timeline[i]?.id])),
-        };
-        idMaps.items = idMaps.item;
-        idMaps.memory = idMaps.mem;
-        idMaps.memories = idMaps.mem;
-        const milestoneIdMap = idMaps.milestone;
-        if (milestoneIdMap.size > 0 || idMaps.timeline.size > 0) {
-            for (const thread of data.timeline) {
-                if (thread.parentThreadId && idMaps.timeline.has(thread.parentThreadId)) {
-                    thread.parentThreadId = idMaps.timeline.get(thread.parentThreadId);
-                }
-                if (Array.isArray(thread.entries)) {
-                    for (const entry of thread.entries) {
-                        if (entry.refId && milestoneIdMap.has(entry.refId)) {
-                            entry.refId = milestoneIdMap.get(entry.refId);
-                        }
-                    }
-                }
-            }
-        }
-        for (const node of data.clueBoard.nodes) {
-            const refType = node.refType === 'timeline' ? 'milestone' : node.refType;
-            const map = idMaps[refType];
-            if (node.refId && map?.has(node.refId)) {
-                node.refId = map.get(node.refId);
-            }
-        }
-    }
-
+    // Slot replacement keeps stable IDs, including references from other collections.
+    const current=await readAllPillarData(chatId);
+    const missing=missingGroups(raw);
+    for(const k of missing)if(Object.hasOwn(current,k))data[k]=current[k];
     await writeAllPillarData(chatId, data);
     if (options.bindChat !== false) {
         bindChatToSlot(charId, chatId, slotName);
@@ -836,12 +792,14 @@ export async function exportSlot(charId, slotName) {
     if (data.vectorPack) await importVectorPack('', data.vectorPack);
     await normalizeDataEmbeddingsToRefs('', data);
     const cleanData = stripRuntimeEmbeddings(stripSlotEmbeddings(data));
+    for(const k of missingGroups(raw))delete cleanData[k];
     const vectorPack = await buildVectorPack('', cleanData, { sourceSlot: slotName });
     const archive = {
-        version: '9.5.3',
+        version: '9.6.0',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         source: 'slot',
+        origin:{chatId:String(raw._slotBoundChatId||''),character:String(charId),slot:slotName},
         slotName,
         data: cleanData,
         vectorPack,
@@ -908,28 +866,7 @@ function getSTContext() {
     try { return SillyTavern.getContext(); } catch { return null; }
 }
 
-async function saveChatMeta(ctx) {
-    if (!ctx) return false;
-    await initializeUserStorage({ verify:true });
-    let requested = false;
-    if (typeof ctx.saveMetadataDebounced === 'function') {
-        ctx.saveMetadataDebounced();
-        requested = true;
-    }
-    if (!requested && typeof ctx.saveMetadata === 'function') {
-        await Promise.resolve(ctx.saveMetadata());
-        requested = true;
-    }
-    if (typeof ctx.saveChatDebounced === 'function') {
-        ctx.saveChatDebounced();
-        requested = true;
-    }
-    if (!requested && typeof ctx.saveChat === 'function') {
-        await Promise.resolve(ctx.saveChat());
-        requested = true;
-    }
-    return requested;
-}
+
 
 /**
  * 获取单个槽的各柱计数
@@ -978,8 +915,12 @@ async function syncSlotIndexToChatMetadata(charId, options = {}) {
             payloadAvailable: slotPayloadExistsInChatMetadata(charId, s.name, ctx),
         };
     }
+    const previous=ctx.chatMetadata[SLOT_INDEX_KEY];
     ctx.chatMetadata[SLOT_INDEX_KEY] = JSON.stringify(index);
-    return saveChatMeta(ctx);
+    try{if(await saveChatMeta(ctx))return true;}
+    catch(e){globalThis.bbMemoryShowToast?.('索引同步失败 '+e.message,'warning');}
+    if(previous===undefined)delete ctx.chatMetadata[SLOT_INDEX_KEY];else ctx.chatMetadata[SLOT_INDEX_KEY]=previous;
+    return false;
 }
 
 /**
@@ -1018,16 +959,21 @@ async function pushSlotDataToChatMetadata(charId, slotName, data, context = null
     payload._cloudUpdatedAt = Date.now();
     const json = JSON.stringify(payload);
     const limit = getSlotDataSizeLimit();
-    if (json.length > limit) {
-        console.warn(`[BB-Memory] 槽 "${slotName}" 数据大小 ${(json.length / 1024).toFixed(1)}KB 超过上限 ${(limit / 1024).toFixed(0)}KB，跳过云端同步`);
-        await removeSlotDataFromChatMetadata(slotName, ctx, charId);
+    if (new Blob([json]).size > limit) {
+        console.warn(`[BB-Memory] 槽 "${slotName}" 数据大小 ${(new Blob([json]).size / 1024).toFixed(1)}KB 超过上限 ${(limit / 1024).toFixed(0)}KB，跳过云端同步`);
+        // Preserve previous cloud data.
         return false;
     }
     const key = scopedSlotDataKey(charId, slotName);
+    const previous=ctx.chatMetadata[key];
     ctx.chatMetadata[key] = json;
-    const legacyKey = legacySlotDataKey(slotName);
-    if (legacyKey !== key && ctx.chatMetadata[legacyKey]) delete ctx.chatMetadata[legacyKey];
-    return saveChatMeta(ctx);
+    try {
+        if(await saveChatMeta(ctx))return true;
+    } catch(error) {
+        globalThis.bbMemoryShowToast?.('本地已保存，完整槽同步失败：'+error.message,'warning');
+    }
+    if(previous===undefined)delete ctx.chatMetadata[key];else ctx.chatMetadata[key]=previous;
+    return false;
 }
 
 function getSlotDataSizeLimit() {
@@ -1084,7 +1030,7 @@ export async function pushSlotVectorsToCloud(charId, slotName) {
     await normalizeDataEmbeddingsToRefs('', normalized);
     const vectorPack = await buildVectorPack('', normalized, { sourceSlot: name });
     const payload = {
-        version: '9.5.3',
+        version: '9.6.0',
         schema: 'bb-memory-cloud-vector-slot-v1',
         charId,
         slotName: name,
@@ -1114,7 +1060,7 @@ export async function pullCloudVectors(charId) {
  * v9.0.3 后台补全从云端拉取的存档缺失的 embedding 向量
  * fire-and-forget：不阻塞 loadFromSlot 返回
  */
-async function scheduleSlotReembed(chatId) {
+export async function scheduleSlotReembed(chatId,scope=null) {
     try {
         const ctx = getSTContext();
         const s = ctx?.extensionSettings?.bb_memory || {};
@@ -1130,13 +1076,16 @@ async function scheduleSlotReembed(chatId) {
             { key: 'map', entries: Object.values(data.map?.locations || {}), collection: 'map', label: '地图' },
         ];
 
-        const needs = pillars.map(p => ({
+        const targets=scope?pillars.filter(p=>scope[p.key]?.size):pillars;
+        for(const p of targets)await hydrateCollectionEmbeddings(chatId,p.entries);
+        const needs = targets.map(p => ({
             ...p,
-            missing: p.entries.filter(e => e && !e.embeddingRef?.id && !e.embedding),
+            missing: p.entries.filter(e => e && !e.embedding && (!scope||scope[p.key].has(e.id))),
         }));
         const total = needs.reduce((sum, n) => sum + n.missing.length, 0);
         if (total === 0) return;
-
+        if(!globalThis.confirm?.('有 '+total+' 条资料缺少可用向量。现在调用向量 API 补全吗？取消后可在管理器手动处理。'))return;
+        const batch={};
         console.log(`[BB-Memory] 后台补向量：共 ${total} 条需要向量化`);
 
         // fire-and-forget
@@ -1147,7 +1096,7 @@ async function scheduleSlotReembed(chatId) {
                 const ag = await import('./auto-generator.js');
                 for (const n of needs) {
                     if (n.missing.length === 0) continue;
-                    const result = await ag.embedExistingMemories(chatId, n.missing, null, n.collection);
+                    const result = await ag.embedExistingMemories(chatId, n.missing, null, n.collection,batch);
                     done += result.updated || 0;
                     failed += result.failed || 0;
                 }
@@ -1193,6 +1142,8 @@ function stripSlotEmbeddings(data) {
         timeline: Array.isArray(data.timeline) ? data.timeline.map(strip) : [],
         memories: Array.isArray(data.memories) ? data.memories.map(strip) : [],
         map: stripMap(data.map),
+        realtime: Array.isArray(data.realtime) ? data.realtime : [],
+        _slotBoundChatId: data._slotBoundChatId || '',
         clueBoard: data.clueBoard || { nodes: [], connections: [], updatedAt: 0 },
         _slotEmpty: data._slotEmpty === true,
         _slotCreatedAt: data._slotCreatedAt || data.createdAt || Date.now(),
@@ -1244,7 +1195,7 @@ export async function pullSlotFromChatMetadata(charId, slotName) {
     try { data = JSON.parse(raw); } catch { return null; }
 
     const normalized = normalizeSlotData(data);
-
+    normalized._missingCollections=missingGroups(data);
     const lf = getLocalForage();
     await lf.setItem(slotKey(charId, slotName), normalized);
 

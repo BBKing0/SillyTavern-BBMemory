@@ -1,3 +1,5 @@
+import { checkLocked, isProtected } from './protection.js';
+import { changeQueue, slotOf } from './extraction-safety.js';
 /** Explicit AI changes use the existing review UI, snapshots and reference repair. */
 import { getSettings, getMemories, getNpcProfiles, getItems, getMilestones, getTimeline } from './memory-store.js';
 import { isDailyMemory } from './memory-tags.js';
@@ -118,11 +120,32 @@ export async function applyExtractionUpdates(chatId, ops, options = {}) {
 
 export async function processExtractionUpdates(chatId, rawOps, context, options = {}) {
     const parsed = await parseExtractionUpdates(rawOps, context);
+    if(rawOps?.length&&parsed.rejected.length&&!parsed.ops.length)throw Error('没有有效的更新操作 '+parsed.rejected[0].reason);
+    const suggestions=[];
+    parsed.ops=parsed.ops.filter(op=>{
+        const locked=context.entries[op.pillar].filter(r=>op.ids.includes(String(r.id))&&isProtected(r));
+        if(!locked.length)return true;
+        try{
+            if(op.op!=='rewrite')throw Error('保护条目不自动合并或删除');
+            checkLocked(locked[0],{...locked[0],...op.result});
+            return true;
+        }catch{
+            const {embedding,_bbmemSourceRollback,...base}=locked[0];
+            suggestions.push({op,base,slot:slotOf(chatId),id:Date.now()+'-'+Math.random()});
+            return false;
+        }
+    });
+    if(suggestions.length){
+        await changeQueue(chatId,q=>{(q.suggestions??=[]).push(...suggestions);});
+        notify(suggestions.length+' 项可能与人工核验内容矛盾，原文已保留。请查看「提取待办」。','warning');
+    }
     if (parsed.rejected.length) notify(`已拦截 ${parsed.rejected.length} 项不安全或无效变更：${parsed.rejected.map(item => item.reason).join('；')}`, 'warning');
     if (!parsed.ops.length) return { ...parsed, applied: 0, pending: 0 };
     if (getSettings().extractionUpdateConfirm !== false) {
         const batch = { id: `extract_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-            chatId: String(chatId), createdAt: Date.now(), ops: parsed.ops, context };
+            chatId: String(chatId), slot:slotOf(chatId), createdAt: Date.now(), ops: parsed.ops, context: {entries:Object.fromEntries(Object.entries(context.entries).map(([k,list])=>[k,
+                list.filter(r=>parsed.ops.some(op=>op.pillar===k&&op.ids.includes(String(r.id))||
+                    k==='timeline'&&op.result?.timelineId===r.id)).map(({embedding,_bbmemSourceRollback,...row})=>row)]))} };
         await updateDrafts(chatId, batches => [...batches, batch]);
         notify(`${parsed.ops.length} 项更新、合并或删除等待确认`);
         void reviewPendingExtractionUpdates(chatId, options).catch(error => notify(`变更审核失败：${error.message}`, 'error'));
@@ -132,6 +155,7 @@ export async function processExtractionUpdates(chatId, rawOps, context, options 
     const cautions = parsed.ops.flatMap(op => op.forceConfirm ? op.notes || [] : []);
     if (cautions.length) notify(`变更提醒：${cautions.join('；')}`, 'warning');
     const applied = await applyExtractionUpdates(chatId, parsed.ops, options);
+    if(applied.failed.length)throw Error('条目变更部分失败，需核对后重试');
     notify(`条目变更完成：${applied.summary}${applied.failed.length ? `；${applied.failed.length} 项失败` : ''}`, applied.failed.length ? 'warning' : 'success');
     return { ...parsed, applied: applied.applied.length, pending: 0, applyResult: applied };
 }
@@ -142,6 +166,7 @@ export function reviewPendingExtractionUpdates(chatId, options = {}) {
         const batches = await listPendingExtractionUpdates(chatId);
         const reviews = [];
         for (const batch of batches) {
+            if(batch.slot&&batch.slot!==slotOf(chatId))continue;
             if (String(globalThis.SillyTavern?.getContext?.()?.chatId || '') !== String(chatId)) break;
             if (globalThis.document?.getElementById('bb_curate_review_overlay')) {
                 notify('已有审核窗口，提取变更已保存；关闭该窗口后可重新打开提取变更审核');
@@ -149,7 +174,10 @@ export function reviewPendingExtractionUpdates(chatId, options = {}) {
                 break;
             }
             const review = await curator.openCurationReviewPanel(chatId, batch.ops, {
-                title: '提取条目变更确认', settings: getSettings(), apply: applyExtractionUpdates,
+                title: '提取条目变更确认', settings: getSettings(), apply: (...args)=>{
+                    if(batch.slot&&batch.slot!==slotOf(chatId))throw Error('审核期间存档已切换');
+                    return applyExtractionUpdates(...args);
+                },
                 validateOp: op => {
                     const targets = (batch.context.entries[op.pillar] || []).filter(entry => op.ids.includes(String(entry.id)));
                     const reason = validateProtectedTargets(op, targets);

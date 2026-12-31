@@ -118,15 +118,16 @@ await test('聊天服务器备份恢复保留全部优先级', async () => {
     assert.deepEqual(await getPriorities('metadata952'), values);
 });
 
-await test('本地存档槽在正常加载及重建 ID 时均保留逐条优先级', async () => {
+await test('本地存档槽重复加载保留稳定 ID 及逐条优先级', async () => {
     const saved = await slots.saveToSlot('character952', ctx.chatId, 'priority952', { syncCloud: false, bindChat: false });
     assert.deepEqual(saved.data.memories.map(memory => memory.eternalInjectionPriority), values);
+    ctx.chatId='slot952';
     await slots.loadFromSlot('character952', 'slot952', 'priority952', { bindChat: false });
     assert.deepEqual(await getPriorities('slot952'), values);
     const beforeIds = (await store.getMemories('slot952')).map(memory => memory.id);
     await slots.loadFromSlot('character952', 'slot952', 'priority952', { bindChat: false });
     assert.deepEqual(await getPriorities('slot952'), values);
-    assert.ok((await store.getMemories('slot952')).every(memory => !beforeIds.includes(memory.id)));
+    assert.deepEqual((await store.getMemories('slot952')).map(memory=>memory.id),beforeIds);
 });
 
 console.log(`v9.5.2 storage: ${checks} checks passed`);

@@ -92,9 +92,10 @@ function relatedContext(source, timeline, milestones) {
 
 export async function generateSummaryBatches(timeline, milestones, settings, options) {
     const api = settings.timelineCompressionApi === 'custom' ? callCustomApi : callMainApi;
+    const budget={};
     const request = async prompt => {
         options.alive();
-        const response = await api(prompt, { isMerged: true, maxTokens: Number(settings.timelineCompressionMaxTokens) || 64000,
+        const response = await api(prompt, { kind:"剧情总结", batch:budget, isMerged: true, maxTokens: Number(settings.timelineCompressionMaxTokens) || 64000,
             rejectTruncated: true, timeoutMs: (Number(settings.timelineSummaryTimeoutSeconds) || 180) * 1000 });
         options.alive();
         return parseSummaryJson(response);
@@ -124,7 +125,7 @@ export async function generateSummaryBatches(timeline, milestones, settings, opt
             results.push({ ...job, ...source, ops });
         } catch (error) {
             options.alive();
-            if (job.units.length > 1 && depth < Math.max(0, Math.min(5, Number(settings.timelineSummarySplitRetries) || 0))) {
+            if (!error.blocked && job.units.length > 1 && depth < Math.max(0, Math.min(5, Number(settings.timelineSummarySplitRetries) || 0))) {
                 options.onProgress?.(`“${job.name}”输出失败，拆小片段重试：${error.message}`);
                 const mid = Math.ceil(job.units.length / 2);
                 await run({ ...job, units:job.units.slice(0,mid) }, depth + 1);

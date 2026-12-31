@@ -1,3 +1,4 @@
+import { isProtected } from './protection.js';
 import { getUserLocalForage, initializeUserStorage } from './user-storage.js';
 /**
  * memory-store.js —— BB-Memory v5.0 数据持久化层
@@ -110,6 +111,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     activeConfirmStyle: 'popup',   // 'popup' | 'toast'
     contextWindowExchanges: 3,
     extractionUpdateConfirm: true,
+    autoLockEdits:true, shortReplyChars: 20, longEmptyChars: 8000,
+    apiMonitor:true, apiGuard:true, guardAbsolute:64000, guardBatch:96000,
+    guardRatio:5, guardMinimum:16000, guardWindow:30, apiContextLimit:0,
     extractionRecentMemoryCount: 5,
     dailyMemoryScoreMultiplier: 0.35,
     dailyMemoryFullSimilarity: 0.95,
@@ -237,6 +241,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // 自动备份
     autoBackupEnabled: false,
     chatMetadataBackupMaxKb: 2048,
+    backupTimeoutSeconds:30,
     lastBackupTimestamp: 0,
     // v8.2.3 API 预设配置
     apiProfiles: [],
@@ -593,6 +598,7 @@ function rollbackCollectionBySource(entries, criteria) {
     const next = [];
 
     for (const entry of entries) {
+        if(isProtected(entry)){next.push(entry);continue;}
         const rollback = entry?.[SOURCE_ROLLBACK_KEY];
         if (rollbackMatchesSourceCriteria(entry, criteria)) {
             const restoredEntry = restoreSourceRollback(entry, rollback);
@@ -653,8 +659,8 @@ export async function getNpcProfiles(chatId) {
     return loadCollection('npc', chatId);
 }
 
-export async function addNpcProfile(chatId, data) {
-    const profiles = await getNpcProfiles(chatId);
+export async function addNpcProfile(chatId, data, stage) {
+    const profiles = stage?.data.npc ?? await getNpcProfiles(chatId);
     const now = Date.now();
     const entry = {
         id: generateId(),
@@ -693,6 +699,7 @@ export async function addNpcProfile(chatId, data) {
         mergeSummaryCount: Math.max(0, Number(data.mergeSummaryCount) || 0),
     };
     profiles.push(entry);
+    if(stage)return entry;
     await saveCollection('npc', chatId, profiles);
     scheduleAutoBackup(chatId);
     return entry;
@@ -750,8 +757,8 @@ export async function getItems(chatId) {
     return loadCollection('item', chatId);
 }
 
-export async function addItem(chatId, data) {
-    const items = await getItems(chatId);
+export async function addItem(chatId, data, stage) {
+    const items = stage?.data.items ?? await getItems(chatId);
     const now = Date.now();
     const entry = {
         id: generateId(),
@@ -786,6 +793,7 @@ export async function addItem(chatId, data) {
         mergeSummaryCount: Math.max(0, Number(data.mergeSummaryCount) || 0),
     };
     items.push(entry);
+    if(stage)return entry;
     await saveCollection('item', chatId, items);
     scheduleAutoBackup(chatId);
     return entry;
@@ -843,8 +851,8 @@ export async function getMilestones(chatId) {
     return loadCollection('milestone', chatId);
 }
 
-export async function addMilestone(chatId, data) {
-    const milestones = await getMilestones(chatId);
+export async function addMilestone(chatId, data, stage) {
+    const milestones = stage?.data.milestones ?? await getMilestones(chatId);
     const now = Date.now();
     const settings = getSettings();
     const entry = {
@@ -883,6 +891,7 @@ export async function addMilestone(chatId, data) {
     milestones.push(entry);
     // 按 storyTimeSort 排序
     milestones.sort((a, b) => (a.storyTimeSort ?? 0) - (b.storyTimeSort ?? 0));
+    if(stage)return entry;
     await saveCollection('milestone', chatId, milestones);
     scheduleAutoBackup(chatId);
     return entry;
@@ -969,8 +978,8 @@ export async function saveTimeline(chatId, timeline) {
  * @param {string} chatId
  * @param {object} threadData - { id?, name, type, status, priority, parentThreadId, entries, embedding }
  */
-export async function upsertTimeline(chatId, threadData) {
-    const timeline = await getTimeline(chatId);
+export async function upsertTimeline(chatId, threadData, stage) {
+    const timeline = stage?.data.timeline ?? await getTimeline(chatId);
     const now = Date.now();
 
     if (threadData.id) {
@@ -981,7 +990,7 @@ export async function upsertTimeline(chatId, threadData) {
             if (safe.lastSummarizedAt !== undefined) safe.lastSummarizedAt = normalizeTimelineSummaryTime(safe.lastSummarizedAt);
             Object.assign(existing, safe);
             existing.updatedAt = now;
-            await saveTimeline(chatId, timeline);
+            if(!stage)await saveTimeline(chatId, timeline);
             return existing;
         }
     }
@@ -1008,6 +1017,7 @@ export async function upsertTimeline(chatId, threadData) {
         sourceChatId: threadData.sourceChatId || '',
     };
     timeline.push(thread);
+    if(stage)return thread;
     await saveTimeline(chatId, timeline);
     return thread;
 }
@@ -1043,8 +1053,8 @@ export async function getMemories(chatId) {
     return loadCollection('mem', chatId);
 }
 
-export async function addMemory(chatId, data) {
-    const memories = await getMemories(chatId);
+export async function addMemory(chatId, data, stage) {
+    const memories = stage?.data.memories ?? await getMemories(chatId);
     const now = Date.now();
     const entry = {
         id: generateId(),
@@ -1086,6 +1096,7 @@ export async function addMemory(chatId, data) {
         dedupReview: data.dedupReview || null,
     };
     memories.push(entry);
+    if(stage)return entry;
     await saveCollection('mem', chatId, memories);
     scheduleAutoBackup(chatId);
     return entry;
@@ -1127,12 +1138,13 @@ export async function removeMemory(chatId, id) {
  * 实时记忆刻意不带 embedding / hitScore / memoryTier：
  * 它无条件注入、不参与向量检索、不参与升降格，靠 TTL + 场景切换 + 容量结算退场。
  */
-function normalizeRealtimeEntry(data = {}, options = {}) {
+export function normalizeRealtimeEntry(data = {}, options = {}) {
     const now = options.now || Date.now();
     const floor = typeof data.createdFloor === 'number' ? data.createdFloor
         : (typeof data.sourceFloor === 'number' ? data.sourceFloor : -1);
     return {
         id: data.id || generateId(),
+        ...(data.manualLock ? {manualLock:data.manualLock}:{}),
         kind: normalizeRealtimeKind(data.kind),
         ...(normalizeRealtimeKind(data.kind) === 'schedule' ? {
             dayKey: String(data.dayKey || ''), dayLabel: String(data.dayLabel || ''),
@@ -1753,6 +1765,9 @@ export async function clearAllData(chatId) {
         lf.removeItem(legacyStorageKey('timeline', chatId)),
         lf.removeItem(storageKey('realtime', chatId)),      // v9.3.3 第五柱
         lf.removeItem('bb_clue_board_' + chatId),
+        lf.removeItem('bb_review_queue_chat_'+chatId),
+        lf.removeItem('bb_library_pending_'+chatId),
+        lf.removeItem('bb_library_undo_'+chatId),
         lf.removeItem('bb_calendar_chat_' + chatId),
         lf.removeItem('bb_memory_exchanges_' + chatId),
         lf.removeItem('bb_curate_undo_' + chatId),          // v9.3.3 整理撤销快照
@@ -1767,7 +1782,7 @@ export async function clearAllData(chatId) {
     const ctx = getContext();
     if (!ctx.chatMetadata) ctx.chatMetadata = {};
     ctx.chatMetadata[BACKUP_METADATA_KEY] = JSON.stringify({
-        version: '9.5.3',
+        version: '9.6.0',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -1860,6 +1875,7 @@ async function deleteByExchangeUnlocked(chatId, exchangeHash, options = {}) {
         let mapChanged = false;
 
         for (const [id, loc] of Object.entries(locations)) {
+            if(isProtected(loc))continue;
             const rollback = loc?.[SOURCE_ROLLBACK_KEY];
             if (rollbackMatchesSourceCriteria(loc, criteria)) {
                 const restoredLoc = restoreSourceRollback(loc, rollback);
@@ -1893,7 +1909,7 @@ async function deleteByExchangeUnlocked(chatId, exchangeHash, options = {}) {
         }
 
         if (mapChanged) await setMap(chatId, map, { skipBackup: true });
-    } catch { /* ignore map rollback when map module is unavailable */ }
+    } catch (e) { globalThis.bbMemoryShowToast?.('地图回滚已暂停 '+e.message,'warning'); }
 
     const saves = [];
     if (npcResult.changed) saves.push(saveCollection('npc', chatId, npcResult.entries));
@@ -2097,26 +2113,19 @@ function countBackupEmbeddings(backup) {
     return count;
 }
 
-async function saveChatMetadata(ctx) {
-    if (!ctx) return false;
-    await initializeUserStorage({ verify:true });
-    if (typeof ctx.saveMetadataDebounced === 'function') {
-        ctx.saveMetadataDebounced();
-        return true;
-    }
-    if (typeof ctx.saveMetadata === 'function') {
-        await Promise.resolve(ctx.saveMetadata());
-        return true;
-    }
-    if (typeof ctx.saveChatDebounced === 'function') {
-        ctx.saveChatDebounced();
-        return true;
-    }
-    if (typeof ctx.saveChat === 'function') {
-        await Promise.resolve(ctx.saveChat());
-        return true;
-    }
-    return false;
+export async function saveChatMetadata(ctx) {
+    if(!ctx)return false;
+    await initializeUserStorage({verify:true});
+    const fn=ctx.saveMetadata||ctx.saveMetadataDebounced||ctx.saveChat||ctx.saveChatDebounced;
+    if(typeof fn!=='function')return false;
+    const seconds=Math.min(600,Math.max(1,Number(getSettings().backupTimeoutSeconds)||30));
+    let timer;
+    try{
+        const timeout=new Promise((_,reject)=>{
+            timer=setTimeout(()=>reject(Error('酒馆保存超时，未能确认远端状态')),seconds*1000);
+        });
+        return await Promise.race([Promise.resolve(fn.call(ctx)),timeout])!==false;
+    }finally{clearTimeout(timer);}
 }
 
 export async function cleanupChatMetadataBloat() {
@@ -2154,7 +2163,7 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         realtime,
     };
     const backup = {
-        version: '9.5.3',
+        version: '9.6.0',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2171,14 +2180,15 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
     const limit = getChatMetadataBackupLimit();
     const count = countBackupEntries(backup);
 
+    const byteSize=new Blob([json]).size;
     if (!count && ctx.chatMetadata[BACKUP_METADATA_KEY]) {
         return { count, size:json.length, limit, skipped:true, reason:'empty-local-data', cleanup, embeddingsIncluded:false, embeddingCount:0 };
     }
 
-    if (json.length > limit) {
+    if (byteSize > limit) {
         return {
             count,
-            size: json.length,
+            size: byteSize,
             limit,
             skipped: true,
             reason: 'size-limit',
@@ -2188,15 +2198,20 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         };
     }
 
+    if(String(ctx.chatId)!==String(chatId))throw Error('聊天已切换，取消写入备份');
+    const previous=ctx.chatMetadata[BACKUP_METADATA_KEY];
     ctx.chatMetadata[BACKUP_METADATA_KEY] = json;
-
-    await saveChatMetadata(ctx);
+    try { if(!await saveChatMetadata(ctx))throw Error('酒馆保存接口不可用'); }
+    catch(error){
+        if(previous==null)delete ctx.chatMetadata[BACKUP_METADATA_KEY];else ctx.chatMetadata[BACKUP_METADATA_KEY]=previous;
+        throw error;
+    }
 
     const settings = getSettings();
     settings.lastBackupTimestamp = Date.now();
     updateSettings({ lastBackupTimestamp: settings.lastBackupTimestamp });
 
-    return { count, size: json.length, limit, skipped: false, cleanup, embeddingsIncluded: false, embeddingCount: backup.embeddingCount };
+    return { count, size: byteSize, limit, skipped: false, cleanup, embeddingsIncluded: false, embeddingCount: backup.embeddingCount };
 }
 
 async function restoreMapBackup(chatId, backupMap) {
@@ -2349,6 +2364,18 @@ async function restoreClueBoardBackup(chatId, backupBoard, idMaps = {}) {
 
 async function restoreBackupPayload(chatId, backup) {
     if (!backup || typeof backup !== 'object') return { restored: 0, skipped: 0, merged: 0 };
+    if(backup.schema==='bb-memory-vector-ref-v1'&&backup.version==='9.6.0'&&backup.data){
+        const {readLibrary,commitLibrary}=await import('./library-ops.js');
+        const {previewArchive}=await import('./studio-import.js');
+        const {watchSource}=await import('./extraction-safety.js');
+        const verify=watchSource(getContext().chatId);
+        const prev=await readLibrary(chatId);
+        const {next,applied,conflicts,skipped}=previewArchive(prev,backup,'append');
+        if(conflicts.length)throw Error('关联或保护冲突 '+conflicts.slice(0,3).join('、'));
+        const vectors=await importVectorPack(chatId,backup.vectorPack);
+        if(applied.length)await commitLibrary(chatId,prev,next,{verify,undo:false});
+        return {restored:applied.length,skipped,merged:0,vectorImported:vectors.imported||0,vectorSkipped:vectors.skipped||0};
+    }
     const source = backup.schema === 'bb-memory-vector-ref-v1' && backup.data && typeof backup.data === 'object'
         ? backup.data
         : backup;
@@ -2540,12 +2567,7 @@ export async function importMemoriesFromChatMetadata(chatId) {
     result.embeddingsIncluded = false;
     result.embeddingCount = countBackupEmbeddings(source);
 
-    // v8.2.7 恢复后清除 chatMetadata 中的备份数据，避免聊天文件持续膨胀
-    if (ctx.chatMetadata?.[BACKUP_METADATA_KEY]) {
-        delete ctx.chatMetadata[BACKUP_METADATA_KEY];
-        await saveChatMetadata(ctx);
-    }
-
+    // Other devices still need this backup.
     return result;
 }
 
@@ -2964,9 +2986,10 @@ export async function exportMemories(chatId) {
     await normalizeDataEmbeddingsToRefs(chatId, data);
     const vectorPack = await buildVectorPack(chatId, data);
     return JSON.stringify({
-        version: '9.5.3',
+        version: '9.6.0',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
+        origin:(await import('./library-ops.js')).librarySource(chatId),
         data: stripRuntimeEmbeddings(data),
         vectorPack,
     });
@@ -2974,6 +2997,7 @@ export async function exportMemories(chatId) {
 
 export async function importMemories(chatId, jsonString) {
     let data = JSON.parse(jsonString);
+    if(data?.schema?.startsWith('bb-studio-'))throw Error('请在管理器中预览 Studio 文件后导入');
     if (Array.isArray(data)) {
         data = { version: 'legacy-array-import', memories: data };
     }

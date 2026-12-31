@@ -5,6 +5,7 @@ const lf = { async getItem(k) { return structuredClone(bank.get(k) ?? null); }, 
 const ctx = { chatId:'v948', chat:[], chatMetadata:{}, extensionSettings:{}, libs:{localforage:lf}, saveSettingsDebounced(){}, saveMetadataDebounced(){} };
 globalThis.SillyTavern = { getContext:() => ctx }; globalThis.window = globalThis;
 globalThis.toastr = { info(){},warning(){},success(){},error(){} };
+globalThis.fetch=async url=>{assert.equal(url,'/api/users/me');return {ok:true,json:async()=>({handle:"fixture",created:1})};};
 const store = await import('../memory-store.js');
 const summary = await import('../story-summary.js');
 const curator = await import('../memory-curator.js');

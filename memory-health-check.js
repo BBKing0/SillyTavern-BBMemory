@@ -1266,7 +1266,7 @@ async function handleAiTag(issue, chatId, itemEl, callbacks) {
             }
         );
 
-        const response = await callMainApi(prompt, { maxTokens: 80, temperature: 0.3, systemPrompt: '只输出逗号分隔的标签词语。' });
+        const response = await callMainApi(prompt, { kind:"健康检查", maxTokens: 80, temperature: 0.3, systemPrompt: '只输出逗号分隔的标签词语。' });
         const suggestedTags = (response || '').split(/[,，、\n]/).map(t => t.trim()).filter(t => t.length >= 1 && t.length <= 10).slice(0, 6);
 
         if (suggestedTags.length === 0) {

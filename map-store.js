@@ -142,8 +142,8 @@ export async function getLocations(chatId) {
     return Object.values(map.locations || {});
 }
 
-export async function addLocation(chatId, data) {
-    const map = await loadMap(chatId);
+export async function addLocation(chatId, data, stage) {
+    const map = stage?.data.map ?? await loadMap(chatId);
     const now = Date.now();
     const id = generateId();
     const entry = {
@@ -174,6 +174,7 @@ export async function addLocation(chatId, data) {
         archived: data.archived || false,  // v8.8.1
     };
     map.locations[id] = entry;
+    if(stage)return entry;
     await saveMap(chatId, map);
     // 如果指定了双向连接，自动在目标地点添加反向边
     if (Array.isArray(data.edges)) {

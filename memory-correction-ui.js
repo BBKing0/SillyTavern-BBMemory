@@ -67,7 +67,7 @@ export function renderCorrectionPanel(panel, chatId, { createForm, toast, onChan
             btn.disabled = true; btn.textContent = '保存中…';
             try {
                 const values = [...form.querySelectorAll('[data-field]')].map(input => input.value);
-                const result = await saveCorrection(chatId, row, buildCorrectionPatch(row, values));
+                const result = await saveCorrection(chatId, row, buildCorrectionPatch(row, values),{manual:true});
                 form.remove();
                 toast(result.changed ? (['realtime', 'clue', 'connection'].includes(row.pillar) ? '已保存纠错' : '已保存纠错；旧向量已失效，后续可用“补全向量”重建') : '内容未改变', result.changed ? 'success' : 'info');
                 await onChange?.();

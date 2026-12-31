@@ -1,3 +1,4 @@
+import { editManual } from './library-ops.js';
 /**
  * memory-manager.js —— BB-Memory v9.4.5 记忆管理器
  *
@@ -12,7 +13,7 @@ import {
     getMemories, addMemory, updateMemory, removeMemory,
     getRealtimeMemories, addRealtimeMemory, updateRealtimeMemory,
     clearAllData, deleteByExchange, getMemoryStats, getSettings, updateSettings,
-    exportMemories, importMemories, updateFactContent, addHiddenNote, removeHiddenNote,
+    exportMemories, updateFactContent, addHiddenNote, removeHiddenNote,
     isArchived, archiveEntry, restoreEntry,
 } from './memory-store.js';
 import {
@@ -286,6 +287,7 @@ function buildManagerHTML(npc, items, timeline, memories, mapLocations, chatId, 
                 <button class="menu_button" id="bb_mgr_export" title="导出记忆到JSON文件">
                     <i class="fa-solid fa-download"></i> 导出
                 </button>
+                <button class="menu_button" id="bb_mgr_safety">人工核验</button>
                 <button class="menu_button" id="bb_mgr_import" title="从JSON文件导入">
                     <i class="fa-solid fa-upload"></i> 导入
                 </button>
@@ -835,6 +837,8 @@ function bindManagerEvents(overlay, chatId) {
     });
 
     // 导入
+    overlay.addEventListener('click',e=>{if(e.target.closest('.bb-usage'))globalThis.bbMemorySafety(chatId,'消耗');});
+    overlay.querySelector('#bb_mgr_safety')?.addEventListener('click',()=>globalThis.bbMemorySafety(chatId,'人工核验'));
     overlay.querySelector('#bb_mgr_import')?.addEventListener('click', () => {
         const input = document.createElement('input');
         input.type = 'file'; input.accept = '.json';
@@ -844,7 +848,10 @@ function bindManagerEvents(overlay, chatId) {
             const reader = new FileReader();
             reader.onload = async (ev) => {
                 try {
-                    const count = await importMemories(chatId, ev.target.result);
+                    showToast('正在校验文件…','info');
+                    const {importWithPreview}=await import('./studio-import.js');
+                    const count=await importWithPreview(chatId,ev.target.result);
+                    if(count===null){showToast('没有写入更改','info');return;}
                     showToast(`成功导入 ${count} 条`, 'success');
                     await rerenderManagerList(overlay, chatId);
                 } catch (err) { showToast(`导入失败: ${err.message}`, 'error'); }
@@ -1756,21 +1763,14 @@ function bindFormEvents_inner(formOverlay, chatId, pillar, editInfo) {
             const data = collectFormData(formOverlay, pillar);
             if (formOverlay.querySelector('.bb-f-timelineId')?.disabled) throw new Error('时间线尚未读取完成，请稍后重试');
             if (!data.name && !data.title) { showToast('请至少填写标题/名称', 'warning'); btn.disabled = false; btn.innerHTML = origHTML; return; }
-            const prepared = await prepareManualEntryData(data, pillar);
+            const prepared = isEdit ? data : await prepareManualEntryData(data, pillar);
 
             if (isEdit) {
                 // 更新时间线的 isActive 字段
                 if (pillar === 'milestone') {
                     prepared.isActive = prepared.status === 'ongoing';
                 }
-                switch (pillar) {
-                    case 'npc': await updateNpcProfile(chatId, editInfo.id, prepared); break;
-                    case 'item': await updateItem(chatId, editInfo.id, prepared); break;
-                    case 'milestone':
-                    case 'timeline': await updateTimelineEntry(chatId, editInfo.id, prepared); break;
-                    case 'map': { const { updateLocation } = await import('./map-store.js'); await updateLocation(chatId, editInfo.id, prepared); break; }
-                    default: await updateMemory(chatId, editInfo.id, prepared); break;
-                }
+                await editManual(chatId,pillar==='timeline'?'milestone':pillar,editInfo.id,prepared,{expected:editInfo.prefill});
             } else {
                 switch (pillar) {
                     case 'npc': await addNpcProfile(chatId, prepared); break;
@@ -1980,7 +1980,7 @@ function showRealtimeEditForm(managerOverlay, chatId, entry) {
                     dayOrder: sameDay?.dayOrder || entry.dayOrder || Date.now(), storyTime: label });
             }
             if (entry.id) {
-                if (!await updateRealtimeMemory(chatId, entry.id, patch)) throw new Error('条目已不存在');
+                if (!await editManual(chatId,'realtime',entry.id,patch,{expected:entry})) throw new Error('条目已不存在');
             } else await addRealtimeMemory(chatId, { ...patch, source: 'manual', actionOrder: Date.now() });
             close();
             showToast('实时记忆已更新', 'success');
@@ -2218,14 +2218,14 @@ function bindSlotEvents(overlay, chatId, charId, slotsEl) {
                 const result = await saveToSlot(charId, chatId, slotName, { force: true });
                 let syncTip;
                 if (result.cloudDataSynced) {
-                    syncTip = `，已同步到云端 (${(result.cloudDataSize / 1024).toFixed(0)}KB)`;
+                    syncTip = `，完整槽已提交，${result.cloudSynced?'索引已提交':'索引未提交'}，向量独立同步 (${(result.cloudDataSize / 1024).toFixed(0)}KB)`;
                 } else if (result.cloudSynced) {
-                    const sizeInfo = result.cloudDataSize ? ` (${(result.cloudDataSize / 1024).toFixed(0)}KB 超过上限)` : '';
-                    syncTip = `，云端索引已更新，数据同步跳过${sizeInfo}`;
+                    const sizeInfo = result.cloudDataSize ? ` (${(result.cloudDataSize / 1024).toFixed(0)}KB${result.cloudDataSize>result.cloudDataLimit?' 超过上限':' 完整数据未同步'})` : '';
+                    syncTip = `，仅提交索引，保留原云端数据${sizeInfo}`;
                 } else {
                     syncTip = '（本地已保存，云端不可用）';
                 }
-                showToast(`已保存 ${result.count} 条到「${slotName}」${syncTip}`, result.cloudSynced ? 'success' : 'warning');
+                showToast(`已保存 ${result.count} 条到「${slotName}」${syncTip}`, result.cloudDataSynced ? 'success' : 'warning');
                 updateSettings({ currentSlotName: slotName });
                 await renderSlotsPanel(overlay, chatId, result.data);
                 updateCurrentSlotBar(overlay, chatId, result.data);
@@ -2579,6 +2579,7 @@ async function renderDashboardPanel(overlay, chatId) {
 
             <div style="padding:0 18px;margin-bottom:12px;">
                 <h4 style="margin:0 0 8px;font-size:0.9em;"><i class="fa-solid fa-clipboard-list"></i> 运行记录</h4>
+                <button class="menu_button bb-usage">查看本轮与近期 API 消耗</button>
                 ${activityLog.length ? activityLog.map(e => {
                     const meta = activityMeta[e.type] || activityMeta.info;
                     return `<div style="display:flex;align-items:flex-start;gap:8px;padding:6px 0;font-size:0.82em;border-bottom:1px solid var(--SmartThemeBorderColor, rgba(255,255,255,0.05));">
@@ -3178,7 +3179,7 @@ function showThreadEditForm(overlay, chatId, thread) {
             const summary = formOverlay.querySelector('.bb-thread-form-summary')?.value?.trim();
             if (!name) return;
             console.log('[BB-Memory] 保存时间线编辑:', name, type, priority);
-            await upsertTimelineThread(chatId, { ...thread, name, type, priority, summary: summary || '' });
+            await editManual(chatId,'timeline',thread.id,{name,type,priority,summary:summary||''},{expected:thread});
             close();
             await renderThreadPanel(overlay, chatId);
         } catch (err) {
@@ -3296,7 +3297,7 @@ function showThreadEntryEditForm(overlay, chatId, thread, entryIdx) {
             const status = formOverlay.querySelector('.bb-thread-form-entry-status')?.value;
             if (!event) return;
             thread.entries[entryIdx] = { ...entry, period: period || '', event, status: status || 'ongoing' };
-            await upsertTimelineThread(chatId, thread);
+            await editManual(chatId,'timeline',thread.id,{entries:thread.entries});
             close();
             await renderThreadPanel(overlay, chatId);
         } catch (err) {

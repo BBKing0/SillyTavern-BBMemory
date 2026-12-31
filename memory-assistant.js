@@ -272,6 +272,7 @@ function buildDashboardHTML(npc, items, timeline, memories, realtime = []) {
         </div>
         <div class="bb-dash-recent">
             <h4>运行记录</h4>
+            <button class="menu_button bb-usage">查看本轮与近期 API 消耗</button>
             ${activityLog.length ? activityLog.map(e => `<div class="bb-dash-mem-item">
                 <span style="color:${activityColor[e.type] || activityColor.info}">${escapeHtml(e.title || '记录')}</span>
                 <span>${escapeHtml(e.message || '').slice(0, 80)}</span>
@@ -504,6 +505,7 @@ function buildRealtimeBrowseItemHTML(entry) {
 // ═══════════════════════════════════════════════════════════
 
 function bindAssistantEvents(win, chatId) {
+    win.addEventListener('click',e=>{if(e.target.closest('.bb-usage'))globalThis.bbMemorySafety(chatId,'消耗');});
     win.querySelector('#bb_assistant_close')?.addEventListener('click', closeAssistant);
     win.querySelector('#bb_assistant_refresh')?.addEventListener('click', async () => {
         const [npc, items, timeline, memories, realtime] = await Promise.all([

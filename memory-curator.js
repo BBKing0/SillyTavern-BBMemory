@@ -1,3 +1,4 @@
+import { isProtected } from './protection.js';
 import { getUserLocalForage } from './user-storage.js';
 /**
  * memory-curator.js — BB-Memory v9.4.5 全库记忆整理
@@ -962,7 +963,7 @@ export async function runCuration(chatId, groups, options = {}) {
     const startedAt = Date.now();
     let rawText = '';
     try {
-        rawText = await api.call(prompt, { isMerged: true });
+        rawText = await api.call(prompt, { kind:"整理", isMerged: true });
     } catch (e) {
         return { ...base, durationMs: Date.now() - startedAt, error: `整理 API 调用失败：${e.message}` };
     }
@@ -1431,6 +1432,7 @@ async function applySingleOp(chatId, op) {
             throw new Error('里程碑标签引用的时间线已不存在，请重新选择');
         }
     }
+    if(['merge','delete','split'].includes(op.op) && (await crud.get(chatId)).some(e=>op.ids.includes(e.id)&&isProtected(e)))throw Error('含人工锁定内容，禁止合并、删除或拆分');
     const createdIds = [];
     // 审核期间用户可能编辑原文；旧建议不能覆盖更新后的事实。
     if (op.sourceEntries?.length) {

@@ -162,7 +162,7 @@ export function buildCorrectionPatch(row, values) {
     return patch;
 }
 
-export async function saveCorrection(chatId, row, patch) {
+export async function saveCorrection(chatId, row, patch, {manual=false}={}) {
     const current = (await loadCorrectionRows(chatId)).find(r => r.key === row.key);
     if (!current) throw new Error('条目已不存在，请重新查找');
     for (const key of Object.keys(patch)) if (JSON.stringify(current.entry[key]) !== JSON.stringify(row.entry[key])) {
@@ -180,7 +180,7 @@ export async function saveCorrection(chatId, row, patch) {
     const writers = { npc: store.updateNpcProfile, item: store.updateItem, milestone: store.updateMilestone,
         mem: store.updateMemory, realtime: store.updateRealtimeMemory, map: updateLocation,
         timeline: (chat, id, data) => store.upsertTimeline(chat, { ...data, id }), clue: updateClueNode, connection: updateClueConnection };
-    const result = await writers[row.pillar](chatId, row.entry.id, safe);
+    const result = manual ? await (await import('./library-ops.js')).editManual(chatId,row.pillar,row.entry.id,safe,{expected:current.entry}) : await writers[row.pillar](chatId, row.entry.id, safe);
     if (!result) throw new Error('条目保存失败或已被删除');
     return { changed: true, entry: result };
 }

@@ -714,7 +714,7 @@ function renderClueBoardSpatial(body, board, editMode, chatId, onBoardChanged) {
             const note = prompt('编辑备注：', node.note || '');
             if (note === null) return;
             node.note = note.trim();
-            await updateClueNode(body._clueChatId, node.id, { note: node.note });
+            await (await import('./library-ops.js')).editManual(body._clueChatId,'clue',node.id,{ note: node.note });
             renderDetails(node);
             renderElements();
             showToast('备注已更新', 'success');
@@ -818,7 +818,7 @@ function renderClueBoardSpatial(body, board, editMode, chatId, onBoardChanged) {
             const note = prompt('编辑备注：', node.note || '');
             if (note === null) return;
             node.note = note.trim();
-            await updateClueNode(body._clueChatId, node.id, { note: node.note });
+            await (await import('./library-ops.js')).editManual(body._clueChatId,'clue',node.id,{ note: node.note });
             renderDetails(node);
             renderElements();
         });
@@ -1123,7 +1123,7 @@ function renderClueBoardBody(body, board, chatId, overlay, panel) {
             if (!node) return;
             const newNote = prompt('编辑节点备注：', node.note || '');
             if (newNote === null) return;
-            await updateClueNode(chatId, nodeId, { note: newNote.trim() });
+            await (await import('./library-ops.js')).editManual(chatId,'clue',nodeId,{ note: newNote.trim() });
             const newBoard = await getClueBoard(chatId);
             refreshClueBoard(body, newBoard, chatId, overlay, panel);
         });
@@ -1163,7 +1163,7 @@ function renderClueBoardBody(body, board, chatId, overlay, panel) {
                 sp.textContent = newLabel || n.label || n.id;
                 inp.replaceWith(sp);
                 if (newLabel && newLabel !== n.label) {
-                    await updateClueNode(chatId, nId, { label: newLabel });
+                    await (await import('./library-ops.js')).editManual(chatId,'clue',nId,{ label: newLabel });
                 }
             };
             inp.addEventListener('blur', done);
@@ -1179,7 +1179,7 @@ function renderClueBoardBody(body, board, chatId, overlay, panel) {
             if (!conn) return;
             const newLabel = prompt('编辑连线标签：', conn.label || '');
             if (newLabel === null) return;
-            await updateClueConnection(chatId, connId, { label: newLabel.trim() });
+            await (await import('./library-ops.js')).editManual(chatId,'connection',connId,{ label: newLabel.trim() });
             const newBoard = await getClueBoard(chatId);
             refreshClueBoard(body, newBoard, chatId, overlay, panel);
         });

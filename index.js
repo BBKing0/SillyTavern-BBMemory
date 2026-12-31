@@ -2,7 +2,7 @@ import { userStorageKey, initializeUserStorage, watchUserSession } from './user-
 import { openMemoryOrganization, configureMemoryOrganization } from './memory-organization.js';
 import { captureInjectionContext, initInjectionContextTracking } from './extraction-context.js';
 /**
- * index.js —— BB-Memory v9.5.3 主入口
+ * index.js —— BB-Memory v9.6.0 主入口
  *
  * 五柱架构编排器：NPC档案 / 物品栏 / 里程碑 / 记忆条目 / 实时记忆。
  * 负责初始化、拦截器、UI、斜杠命令。
@@ -127,9 +127,10 @@ let chatSwitchSuppressDeletesUntil = 0;
 let sidebarRefreshTimer = null;
 const handledChatSwitchPrompts = new Set();
 
-const SETTINGS_EXPORT_VERSION = '9.5.3';
+const SETTINGS_EXPORT_VERSION = '9.6.0';
 const SETTINGS_EXPORT_KEYS = [
     'enabled',
+    'backupTimeoutSeconds','autoLockEdits','shortReplyChars','longEmptyChars','apiMonitor','apiGuard','guardAbsolute','guardBatch','guardRatio','guardMinimum','guardWindow','apiContextLimit',
     'extractionUpdateConfirm', 'extractionRecentMemoryCount', 'dailyMemoryScoreMultiplier', 'dailyMemoryFullSimilarity', 'eventTimeOrder', 'timelineSummaryScope', 'timelineSummaryTimelineId', 'timelineSummaryReminderExchanges',
     'injectionTemplate', 'tokenBudget', 'tokenBudgetMode', 'maxResults', 'minScoreThreshold', 'floorRecentWindow',
     'eternalInjectionMode', 'eternalUnmatchedMode', 'eternalMatchThreshold',
@@ -661,7 +662,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
 
     if (realtimeText.trim()) {
         const realtimeInjectionText = `<BBMemory>\n${realtimeText.trim()}\n</BBMemory>`;
-        // v9.5.3 默认 depth=1：上一条 AI → 实时细节 → 最新用户 → 预设尾部。
+        // v9.6.0 默认 depth=1：上一条 AI → 实时细节 → 最新用户 → 预设尾部。
         // 预设尾部由 ST 随后处理，不计入聊天深度；仅注册独立 system 注入。
         ctx.setExtensionPrompt(REALTIME_INJECTION_KEY, realtimeInjectionText, POSITION_IN_CHAT,
             getRealtimeInjectionDepth(injectionSettings), false, ROLE_SYSTEM);
@@ -745,14 +746,6 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     // 同步侧边栏命中列表
     setTimeout(() => updateSidebarHitList(), 50);
 
-    // 12. Active 模式：显示审核面板
-    if (settings.extractionConfirmMode === 'active' && settings.activeConfirmStyle === 'popup') {
-        const pending = getPendingAutoCandidates();
-        if (pending.length) {
-            showFloatingReviewPanel(chatId, pending);
-            clearPendingAutoCandidates();
-        }
-    }
 
     // 原聊天隐藏由 syncMessageVisibility 处理，竞态产生的隐藏副本已在入口移除。
 
@@ -840,6 +833,17 @@ function formatReviewSaveResult(result) {
     return parts.join(' / ') || '无新增写入';
 }
 
+async function openSafetyCenter(chatId,tab){
+    try{
+        const { openControlPanel }=await import('./control-panel.js');
+        await openControlPanel(chatId,tab,showFloatingReviewPanel);
+    }catch(e){showToast(e.message,'error');}
+}
+globalThis.bbMemorySafety=openSafetyCenter;
+globalThis.bbMemoryCandidatesReady=async chatId=>{
+    const pending=await getPendingAutoCandidates(chatId);
+    if(getChatId()===chatId && getSettings().activeConfirmStyle==='popup')showFloatingReviewPanel(chatId,pending);
+};
 function showFloatingReviewPanel(chatId, candidates) {
     if (!Array.isArray(candidates) || !candidates.length) return;
     document.getElementById('bb_active_review_overlay')?.remove();
@@ -994,7 +998,8 @@ function showFloatingReviewPanel(chatId, candidates) {
         overlay.remove();
         showToast(`已暂时关闭审核面板，${state.length} 条候选未保存`, 'info');
     });
-    discardBtn.addEventListener('click', () => {
+    discardBtn.addEventListener('click', async () => {
+        try {await clearPendingAutoCandidates(chatId,state);}catch(e){showToast(e.message,'error');return;}
         overlay.remove();
         showToast(`已丢弃 ${state.length} 条候选`, 'info');
     });
@@ -1010,6 +1015,7 @@ function showFloatingReviewPanel(chatId, candidates) {
             const result = await saveExtractedCandidates(chatId, selected.map(c => ({ ...c, selected: true, _selected: true })), (done, total) => {
                 updateStatus(`正在保存 ${done} / ${total}...`);
             });
+            await clearPendingAutoCandidates(chatId,selected);
             overlay.remove();
             const summary = formatReviewSaveResult(result);
             showToast(`审核保存完成：${summary}`, result.total ? 'success' : 'info');
@@ -1811,6 +1817,7 @@ async function handleSwitchFloorExtraction(chatId, request = {}) {
     const totals = emptyExtractionResult();
     const progressEl = createProgressToast(`换楼提取: 准备中（0/${candidates.length}）...`);
     const taskFloors = candidates.map(ex => ex.aiIndex);
+    const budget={used:0};
     const taskId = beginExtractionProgress({
         mode: 'switch',
         floors: taskFloors,
@@ -1840,7 +1847,7 @@ async function handleSwitchFloorExtraction(chatId, request = {}) {
             const results = await extractFromContext(chatId, contextText, {
                 onProgress: updateProgress,
                 taskId,
-                mode: 'switch',
+                mode: 'switch', batch:budget,
                 floors: taskFloors,
                 floor: ex.aiIndex,
                 sourceInfo: {
@@ -2407,6 +2414,7 @@ function bindSidebarEvents() {
     bindInput('#bb_daily_memory_score_multiplier', 'dailyMemoryScoreMultiplier', 'number');
     bindInput('#bb_daily_memory_full_similarity', 'dailyMemoryFullSimilarity', 'number');
     bindInput('#bb_event_time_order', 'eventTimeOrder', 'string');
+    document.querySelector('#bb_reliability')?.addEventListener('click',()=>openSafetyCenter(getChatId(),'提取待办'));
     document.querySelector('#bb_extraction_review_updates_btn')?.addEventListener('click', async function () {
         const chatId = getChatId();
         if (!chatId) { showToast('请先打开聊天', 'warning'); return; }
@@ -2455,7 +2463,7 @@ function bindSidebarEvents() {
             if (result.skipped) {
                 showToast(result.reason === 'empty-local-data' ? '本账号本地库为空，已保留现有聊天备份；请先恢复或导入数据' : `备份已跳过：${(result.size / 1024).toFixed(1)}KB 超过上限 ${(result.limit / 1024).toFixed(0)}KB，请提高上限或使用本地 JSON 导出`, 'warning');
             } else {
-                showToast(`备份完成：${result.count} 条文本/引用 (${(result.size / 1024).toFixed(1)}KB) → 已保存到服务器；向量请在存档页使用云端向量槽同步`, 'success');
+                showToast(`备份完成：${result.count} 条文本/引用 (${(result.size / 1024).toFixed(1)}KB) → 已提交给酒馆，向量请在存档页使用云端向量槽同步`, 'success');
             }
         } catch (e) {
             showToast(`备份失败: ${e.message}`, 'error');
@@ -4647,8 +4655,9 @@ async function handleFloatingMenuAction(action) {
                 }
                 const result = await saveToSlot(charId, chatId, slotName, { expectChatId: chatId });
                 const count = typeof result === 'object' ? result.count : result;
-                const cloudTip = result?.cloudSynced ? '，云端索引已更新（完整数据保留在本地）' : '（本地已保存，云端索引不可用）';
-                showTopNotification(`已保存 ${count} 条到「${slotName}」${cloudTip}`, result?.cloudSynced ? 'success' : 'warning');
+                const cloudTip = '，本地已保存，'+(result.cloudSynced?'已提交索引':'索引未提交')+'，'+
+                    (result.cloudDataSynced?'已提交完整数据，向量独立同步':'完整数据未同步，保留原云端版本');
+                showTopNotification(`已保存 ${count} 条到「${slotName}」${cloudTip}`, result?.cloudDataSynced && result.cloudSynced ? 'success' : 'warning');
                 setTimeout(() => refreshFloatingHubData(), 300);
             } catch (e) {
                 showTopNotification(`快速保存失败: ${e.message}`, 'error');
@@ -4691,7 +4700,7 @@ async function handleFloatingMenuAction(action) {
 async function init() {
     try { await initializeUserStorage(); watchUserSession(); }
     catch (error) { showToast(error.message, 'error'); _bbInitCalled = false; return; }
-    console.log('[BB-Memory] v9.5.3 初始化开始...');
+    console.log('[BB-Memory] v9.6.0 初始化开始...');
 
     // 确保默认设置
     getSettings();
@@ -4888,7 +4897,7 @@ async function init() {
         refreshExtractionFloorStatus();
     }, 500);
 
-    console.log('[BB-Memory] v9.5.3 初始化完成');
+    console.log('[BB-Memory] v9.6.0 初始化完成');
 }
 
 // v6.1: MutationObserver 监听 .mes 删除事件 → 自动清理关联记忆

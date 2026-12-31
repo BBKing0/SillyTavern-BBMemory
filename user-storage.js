@@ -2,6 +2,13 @@
  * ST 身份接口：src/endpoints/users-private.js GET /api/users/me。
  * 身份与本页绑定；检测到切号后锁住旧页面，必须刷新后才能继续。
  */
+import { libraryKeys, groups, checkCollection, same } from './protection.js';
+const writes=new Map();
+function queueWrite(key,work){
+    const run=(writes.get(key)||Promise.resolve()).catch(()=>{}).then(work);
+    writes.set(key,run);
+    return run.finally(()=>{if(writes.get(key)===run)writes.delete(key);});
+}
 let identity = null;
 let pending = null;
 let locked = false;
@@ -74,7 +81,20 @@ export function getUserLocalForage() {
     const keyOf = async key => { await ready; return userStorageKey(key); };
     return {
         async getItem(key) { const value = await raw.getItem(await keyOf(key)); checkOwner(); return value; },
-        async setItem(key, value) { return raw.setItem(await keyOf(key), value); },
+        async setItem(key, value, options={}) {
+            const target=await keyOf(key);
+            return queueWrite(target, async()=>{
+                const group=groups.find(k=>key.startsWith(libraryKeys[k]));
+                if(group||Object.hasOwn(options,'expected')){
+                    const before=await raw.getItem(target);
+                    if(Object.hasOwn(options,'expected')&&!same(before,options.expected))throw Error('资料已变化，请重新打开后再操作');
+                    if(group&&!options.explicitRestore&&!options.manual)checkCollection(group,before,value);
+                }
+                checkOwner();
+                options.verify?.();
+                return raw.setItem(target,value);
+            });
+        },
         async removeItem(key) { return raw.removeItem(await keyOf(key)); },
         async keys() {
             const { scope } = await ready; checkOwner();

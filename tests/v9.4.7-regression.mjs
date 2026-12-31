@@ -15,9 +15,9 @@ const timelines = await import('../timeline-compression.js');
 const bio = await import('../npc-biography.js');
 const curator = await import('../memory-curator.js');
 const { classifyCurationOps } = await import('../curation-editor.js');
-store.updateSettings({ autoBackupEnabled:false, autoGenEndpoint:'https://mock.invalid', embeddingEnabled:false });
+store.updateSettings({ eternalInjectionMode:'all', autoBackupEnabled:false, autoGenEndpoint:'https://mock.invalid', embeddingEnabled:false });
 let replies=[], calls=[];
-globalThis.fetch=async(url,options)=>{ const body=JSON.parse(options.body);calls.push({api:'custom',body}); const next=replies.shift(); assert.notEqual(next,undefined,'unexpected API request'); return { ok:true,json:async()=>({choices:[{message:{content:typeof next==='function'?next(body):next}}]}) }; };
+globalThis.fetch=async(url,options)=>{ if(url==='/api/users/me')return {ok:true,json:async()=>({handle:"fixture",created:1})}; const body=JSON.parse(options.body);calls.push({api:'custom',body}); const next=replies.shift(); assert.notEqual(next,undefined,'unexpected API request'); return { ok:true,json:async()=>({choices:[{message:{content:typeof next==='function'?next(body):next}}]}) }; };
 ctx.generateRaw=async body=>{calls.push({api:'main',body});const next=replies.shift();assert.notEqual(next,undefined);return typeof next==='function'?next(body):next;};
 let checks=0;
 async function test(label,fn){await fn();checks++;console.log('PASS '+label);}
@@ -52,7 +52,7 @@ await test('拦截器保留零预算诊断，并清除上轮注入正文',async(
  const settings={...store.getSettings(),enabled:true,migratedFromV4:true,embeddingEnabled:false,tokenBudget:1,tokenBudgetMode:'strict_total',extractionConfirmMode:'semi'};
  const entry={id:'budget-only',title:'永恒',content:'预算不足时不应假装已经注入',memoryTier:'eternal',status:'active'};
  const noop=()=>{}, empty=async()=>[];
- const dependencies={...retriever,getSettings:()=>settings,getCharacterWorldRealWorldRef:()=>'',getNpcProfiles:empty,getItems:empty,getMilestones:empty,getMemories:async()=>[entry],getTimeline:empty,getClueBoard:async()=>null,getMap:async()=>({locations:{}}),getRealtimeMemories:empty,hydrateCollectionEmbeddings:noop,hydrateMapEmbeddings:noop,autoMaintainSilent:noop,mergeResidentMemoryResults:null,buildHitFrameKey:()=> 'budget',isMetaDialogueHitFrame:()=>false,recordInjectionHitFrame:noop,updateSidebarHitList:noop,INJECTION_KEY:'long',REALTIME_INJECTION_KEY:'realtime',POSITION_IN_CHAT:1,ROLE_SYSTEM:0};
+ const dependencies={...retriever,captureInjectionContext:noop,getSettings:()=>settings,getCharacterWorldRealWorldRef:()=>'',getNpcProfiles:empty,getItems:empty,getMilestones:empty,getMemories:async()=>[entry],getTimeline:empty,getClueBoard:async()=>null,getMap:async()=>({locations:{}}),getRealtimeMemories:empty,hydrateCollectionEmbeddings:noop,hydrateMapEmbeddings:noop,autoMaintainSilent:noop,mergeResidentMemoryResults:null,buildHitFrameKey:()=> 'budget',isMetaDialogueHitFrame:()=>false,recordInjectionHitFrame:noop,updateSidebarHitList:noop,INJECTION_KEY:'long',REALTIME_INJECTION_KEY:'realtime',POSITION_IN_CHAT:1,ROLE_SYSTEM:0};
  delete dependencies.mergeResidentMemoryResults;
  const prompts=new Map([['long','过时注入'],['realtime','过时实时注入']]);
  const previous=ctx.setExtensionPrompt;ctx.setExtensionPrompt=(key,text)=>prompts.set(key,text);

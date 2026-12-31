@@ -192,7 +192,7 @@ export async function generateTimelineOrganization(chatId, options = {}) {
                 : '只返回完整 JSON：{"merges":[{"ids":["现有时间线ID1","现有时间线ID2"],"keepId":"本组保留的现有ID","result":{"name":"合并后的故事线名称","summary":"保留关键事实与因果的总结","type":"plot|emotional|side|world","status":"ongoing|paused|ended|resident","priority":"high|medium|low"},"reason":"合并理由"}]}。没有适用建议返回 {"merges":[]}。禁止返回 entries、tags、timelineId 或其他操作。');
         options.onProgress?.('AI 正在分析 ' + timeline.length + ' 条时间线、' + milestones.length + ' 条里程碑（完整资料，' + source.length + ' 字符）…');
         const api = settings.timelineCompressionApi === 'custom' ? callCustomApi : callMainApi;
-        const response = await api(prompt,{isMerged:true,maxTokens:Number(settings.timelineCompressionMaxTokens) || 64000,rejectTruncated:true,timeoutMs:(Number(settings.timelineSummaryTimeoutSeconds) || 180) * 1000});
+        const response = await api(prompt,{kind:"时间线组织",isMerged:true,maxTokens:Number(settings.timelineCompressionMaxTokens) || 64000,rejectTruncated:true,timeoutMs:(Number(settings.timelineSummaryTimeoutSeconds) || 180) * 1000});
         alive(chatId,options.signal);
         options.onProgress?.('正在校验 ID、事件保留和标签变化…');
         const ops = await parseTimelineOrganizationDraft(response,timeline,milestones,mode);

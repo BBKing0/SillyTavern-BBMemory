@@ -130,12 +130,12 @@ export async function buildExtractionContext(chatId, options = {}) {
     const collections = await Promise.all(Object.values(LOADERS).map(loader => loader(chatId)));
     const entries = {}, injectedIds = {}, fingerprints = {};
     Object.keys(LOADERS).forEach((pillar, index) => {
-        entries[pillar] = collections[index].filter(entry => entry?.id && !entry.archived && wanted[pillar].has(String(entry.id)));
+        entries[pillar] = collections[index].filter(entry => entry?.id && entry.allowInjection!==false && !entry.archived && wanted[pillar].has(String(entry.id)));
         injectedIds[pillar] = entries[pillar].map(entry => entry.id);
     });
     const count = Math.max(0, Math.min(100, Math.floor(Number(getSettings().extractionRecentMemoryCount ?? 5) || 0)));
     const recent = collections[0].map((entry, index) => ({ entry, index }))
-        .filter(({ entry }) => entry?.id && !entry.archived && entry.memoryTier !== 'archived')
+        .filter(({ entry }) => entry?.id && entry.allowInjection!==false && !entry.archived && entry.memoryTier !== 'archived')
         .sort((a, b) => (Number(b.entry.createdAt) || 0) - (Number(a.entry.createdAt) || 0) || b.index - a.index)
         .slice(0, count).map(({ entry }) => entry);
     const known = new Set(entries.mem.map(entry => String(entry.id)));
@@ -147,12 +147,26 @@ export async function buildExtractionContext(chatId, options = {}) {
         recentMemoryIds: recent.map(entry => entry.id), fingerprints };
 }
 
+const sendFields=new Set(('id name title text content event summary description status storyTime date time period type '+
+    'truthStatus cognitiveType memoryTier tier keepPermanent aliases keywords tags relations relationships attitude relation target quantity timelineId parentThreadId '+
+    'entries refId toId reason label location hiddenNotes notes traits role').split(' '));
+function publicValue(v){
+    if(v?.allowInjection===false)return undefined;
+    if(Array.isArray(v))return v.map(publicValue).filter(x=>x!==undefined);
+    if(!v||typeof v!=='object')return v;
+    const out={};
+    for(const [k,value] of Object.entries(v)){
+        if(sendFields.has(k)&&value!=null&&value!==''&&(!Array.isArray(value)||value.length))out[k]=publicValue(value);
+    }
+    if(v.manualLock?.all)out.readOnly=true;
+    else if(v.manualLock?.fields?.length)out.readOnly=v.manualLock.fields;
+    return out;
+}
 export function formatExtractionContext(context) {
-    const entries = {};
-    for (const [pillar, list] of Object.entries(context?.entries || {})) entries[pillar] = list.map(entry => {
-        const copy = { ...entry };
-        delete copy.embedding; delete copy.embeddingRef; delete copy._bbmemSourceRollback;
-        return copy;
-    });
-    return JSON.stringify({ injectedIds: context?.injectedIds || {}, recentMemoryIds: context?.recentMemoryIds || [], entries }, null, 2);
+    const entries={};
+    for(const [pillar,list] of Object.entries(context.entries)){
+        const visible=new Map(list.filter(r=>r.allowInjection!==false).map(r=>[r.id,r]));
+        entries[pillar]=[...visible.values()].map(publicValue);
+    }
+    return JSON.stringify({recentMemoryIds:context.recentMemoryIds,entries});
 }

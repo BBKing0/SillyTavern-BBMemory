@@ -1139,7 +1139,7 @@ export async function openMapView(chatId) {
         const loc = map.locations[id];
         if (!loc) return;
         showLocationForm('编辑地点', loc, async (data) => {
-            await updateLocation(chatId, id, data);
+            await (await import('./library-ops.js')).editManual(chatId,'map',id,data);
             map = await getMap(chatId); items = await getItems(chatId); regions = await getRegions(chatId);
             renderTabs(); refresh();
         });

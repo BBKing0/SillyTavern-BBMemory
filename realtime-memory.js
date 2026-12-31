@@ -18,7 +18,7 @@ export { isSceneChanged, deriveSceneState, planSettlement } from './realtime-lif
 import {
     getSettings,
     getRealtimeMemories,
-    addRealtimeMemories,
+    normalizeRealtimeEntry, scheduleAutoBackup,
     updateRealtimeMemory,
     updateRealtimeMemories,
     removeRealtimeMemories,
@@ -28,6 +28,7 @@ import {
     getItems, removeItem,
     getMilestones, addMilestone, removeMilestone,
 } from './memory-store.js';
+import { inOrder } from './extraction-safety.js';
 import { callCustomApi, callMainApi, cleanAiMessage, saveEntityWithDedup } from './auto-generator.js';
 import {
     DEFAULT_REALTIME_DETAIL_EXTRACT_PROMPT,
@@ -400,24 +401,30 @@ export function planRealtimeDetailWrites(existingEntries, details, context = {})
 }
 
 export async function saveRealtimeDetailsWithSlots(chatId, details, context = {}) {
-    const existing = await getRealtimeMemories(chatId);
-    const plan = planRealtimeDetailWrites(existing, details, { ...context, chatId });
-    for (const reason of ['duplicate', 'slot_capacity']) {
-        const ids = plan.retire.filter(item => item.reason === reason).map(item => item.id);
-        if (ids.length) {
-            await updateRealtimeMemories(chatId, ids, {
-                settleState: 'settled',
-                settleReason: reason,
-            });
+    return inOrder('rt:'+chatId,()=>writeRealtimeDetails(chatId,details,context));
+}
+async function writeRealtimeDetails(chatId,details,context) {
+    const lf=getUserLocalForage(),key='bb_rt_chat_'+chatId;
+    const before=await lf.getItem(key),existing=structuredClone(before||[]);
+    const plan=planRealtimeDetailWrites(existing,details,{...context,chatId});
+    const updated=[],index=new Map(existing.map(r=>[r.id,r]));
+    for(const item of plan.retire){
+        const row=index.get(item.id);
+        if(row)Object.assign(row,{settleState:'settled',settleReason:item.reason,updatedAt:Date.now()});
+    }
+    for(const {id,patch} of plan.updates){
+        const row=index.get(id);
+        if(row){
+            Object.assign(row,patch,{updatedAt:Date.now()});
+            updated.push(row);
         }
     }
-    const updated = [];
-    for (const item of plan.updates) {
-        const entry = await updateRealtimeMemory(chatId, item.id, item.patch);
-        if (entry) updated.push(entry);
+    const added=[...plan.adds,...(context.schedule||[])].map(r=>normalizeRealtimeEntry(r)).filter(r=>r.text);
+    if(added.length||updated.length||plan.retire.length){
+        await lf.setItem(key,[...existing,...added],{expected:before,verify:context.verify});
+        scheduleAutoBackup(chatId);
     }
-    const added = plan.adds.length ? await addRealtimeMemories(chatId, plan.adds) : [];
-    return { added, updated, retired: plan.retire, rejected: plan.rejected };
+    return {added,updated,retired:plan.retire,rejected:plan.rejected};
 }
 
 /**
@@ -460,9 +467,9 @@ export async function extractRealtimeDetails(chatId, exchange, options = {}) {
 
     let api;
     try {
-        api = pickApi(settings, options.apiMode);
+        api = options.repair!=null ? {mode:'local'} : pickApi(settings, options.apiMode);
     } catch (e) {
-        result.skipped = true;
+        result.error=e.message;
         result.reason = e.message;
         return result;
     }
@@ -479,17 +486,27 @@ export async function extractRealtimeDetails(chatId, exchange, options = {}) {
     const startedAt = Date.now();
     let rawText = '';
     try {
-        rawText = await api.call(prompt, { isMerged: true });
+        options.verify?.();
+        rawText = options.repair ?? await api.call(prompt, { isMerged:true,kind:'实时与日程',batch:options.batch,verify:options.verify });
+        options.verify?.();
     } catch (e) {
         result.durationMs = Date.now() - startedAt;
+        result.raw=e.raw;
         result.error = `实时细节抓取失败：${e.message}`;
         if (settings.debugLogging) console.warn('[BB-Memory]', result.error);
         return result;
     }
     result.durationMs = Date.now() - startedAt;
 
-    if (!extractJsonObject(rawText)) {
-        result.error = '实时细节/日程返回的 JSON 无法解析，请重新提取';
+    let envelope;
+    try{
+        envelope=JSON.parse(rawText.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,'').replace(/\s*\x60\x60\x60$/,''));
+        if(Array.isArray(envelope))envelope={details:envelope};
+        const keys=['details','d','schedule'].filter(k=>Object.hasOwn(envelope,k));
+        if(!keys.length||keys.some(k=>!Array.isArray(envelope[k])))throw Error();
+    }catch{
+        result.raw=rawText;
+        result.error='实时细节/日程 JSON 缺项、截断或类型错误';
         return result;
     }
     const parsed = parseRealtimeDetails(rawText, {
@@ -501,11 +518,21 @@ export async function extractRealtimeDetails(chatId, exchange, options = {}) {
     result.rejected = parsed.rejected;
     result.sceneKey = scene.sceneKey;
 
-    if (!gate.extract) parsed.details = [];
-    const schedulePlan = planScheduleWrites(existing, extractJsonObject(rawText)?.schedule, {
+    if(!gate.extract||options.only==='schedule'){parsed.details=[];parsed.rejected=[];}
+    if(options.only==='schedule'&&!Array.isArray(envelope.schedule)||
+        options.only==='details'&&!Array.isArray(envelope.details??envelope.d)){
+        result.error='缺少需要重试的集合';result.raw=rawText;return result;
+    }
+    return inOrder('rt:'+chatId,async()=>{
+    options.verify?.();
+    const fresh=await getRealtimeMemories(chatId);
+    const schedulePlan = planScheduleWrites(fresh,options.only==='details'?[]:envelope.schedule, {
         settings, chatId, floor, sourceExchange: exchange.hash || '',
     });
     result.rejected.push(...schedulePlan.rejected.map(reason => ({ reason, raw: '' })));
+    if(parsed.rejected.length||schedulePlan.rejected.length){
+        result.raw=rawText;result.error=parsed.rejected[0]?.reason||schedulePlan.rejected[0];return result;
+    }
     if (!parsed.details.length && !schedulePlan.adds.length) {
         result.ok = true;
         result.reason = parsed.rejected.length ? 'all-rejected' : 'no-details';
@@ -517,16 +544,16 @@ export async function extractRealtimeDetails(chatId, exchange, options = {}) {
     }
 
     try {
-        const write = await saveRealtimeDetailsWithSlots(chatId, parsed.details, {
+        options.verify?.();
+        const write = await writeRealtimeDetails(chatId, parsed.details, {
             settings,
             sceneKey: scene.sceneKey,
             location: scene.location,
             storyTime: scene.storyTime,
             floor,
-            sourceExchange: exchange.hash || '',
+            sourceExchange: exchange.hash || '', schedule:schedulePlan.adds, verify:options.verify,
         });
-        const scheduleAdded = schedulePlan.adds.length ? await addRealtimeMemories(chatId, schedulePlan.adds) : [];
-        result.saved = [...write.added, ...scheduleAdded];
+        result.saved = write.added;
         result.updated = write.updated;
         result.retired = write.retired;
         result.rejected.push(...write.rejected.map(item => ({ reason: item.reason, raw: item.detail?.text || '' })));
@@ -540,6 +567,7 @@ export async function extractRealtimeDetails(chatId, exchange, options = {}) {
         console.warn('[BB-Memory]', result.error);
     }
     return result;
+    });
 }
 
 /**
@@ -550,6 +578,9 @@ export async function extractRealtimeDetails(chatId, exchange, options = {}) {
  * 校正很重要：sceneKey 错了，场景切换结算就会在错误的时机触发。
  */
 export async function updateSceneKeyForFloor(chatId, floor, sceneInfo = {}) {
+    return inOrder('rt:'+chatId,()=>updateFloorScene(chatId,floor,sceneInfo));
+}
+async function updateFloorScene(chatId,floor,sceneInfo) {
     const settings = getSettings();
     if (!chatId || !settings.realtimeEnabled) return { updated: 0, sceneKey: '' };
     const targetFloor = Number(floor);

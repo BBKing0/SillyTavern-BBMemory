@@ -1,3 +1,4 @@
+import { monitored } from './api-monitor.js';
 /** v9.4.7 记忆管家：只读调查、多轮取证、建议预览、用户选择后执行。 */
 import { getSettings } from './memory-store.js';
 import { normalizeEndpoint } from './auto-generator.js';
@@ -46,7 +47,7 @@ const PROTOCOL = `【当前管家协议（覆盖旧 ACTION 协议）】
 每条建议必须对应真实条目或真实问题；不支持直接删除、不支持任意执行代码。不输出旧 ACTION，不使用 Markdown 代码围栏包裹指令。没有明确依据时只提问，不强行生成修改。
 维护工具给出规则性线索，不能把“重复/孤立/长期未命中”直接当成错误；优先保留、归档和补向量。`;
 
-async function callAgent(messages, signal) {
+async function callAgent(messages, signal, batch) {
     const settings = getSettings();
     if (!settings.autoGenEndpoint) throw new Error('请先在设置中配置副 API 端点和模型');
     const controller = new AbortController();
@@ -55,17 +56,19 @@ async function callAgent(messages, signal) {
     if (signal?.aborted) cancel();
     const timer = setTimeout(cancel, setting('agentTimeoutSeconds', 90, 10, 600) * 1000);
     try {
+        return await monitored(settings.autoGenModel||'gpt-3.5-turbo',{对话:JSON.stringify(messages)},{kind:'记忆管家',batch,maxTokens:setting('agentMaxTokens',3000,256,16000)},async capture=>{
         const response = await fetch(normalizeEndpoint(settings.autoGenEndpoint), {
             method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.autoGenApiKey || ''}` },
             body: JSON.stringify({ model: settings.autoGenModel || 'gpt-3.5-turbo', messages, temperature: 0.2,
                 max_tokens: setting('agentMaxTokens', 3000, 256, 16000) }), signal: controller.signal,
         });
         if (!response.ok) throw new Error(`副 API 请求失败：${response.status} ${response.statusText}`);
-        const data = await response.json();
+        const data = await response.json();capture(data);
         const raw = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? data.content ?? data.text;
         const content = Array.isArray(raw) ? raw.map(part => part.text || '').join('\n') : raw;
         if (typeof content !== 'string' || !content.trim()) throw new Error('副 API 返回空内容或不支持的响应格式');
         return content;
+        });
     } catch (error) {
         if (controller.signal.aborted) throw new Error(signal?.aborted ? '任务已停止' : '副 API 请求超时，请重试或调高超时设置');
         throw error;
@@ -155,13 +158,13 @@ export async function runAgentQuery(chatId, userMessage, history = [], onAction,
             ...(historyLimit ? history.filter(m => ['user', 'assistant'].includes(m.role)).slice(-historyLimit) : []).map(m => ({ role: m.role, content: String(m.content) })),
         ];
         if (messages.at(-1)?.role !== 'user' || messages.at(-1)?.content !== text) messages.push({ role: 'user', content: text });
-        const proposed = [], errors = [];
+        const proposed = [], errors = [], budget={};
         let answer = '', exhausted = false;
         for (let round = 0; round < maxRounds; round++) {
             assertActive(chatId, signal);
             options.onProgress?.(`正在核查 ${round + 1}/${maxRounds} 轮 · 已读完整条目 ${seen.size} 条`);
             let response;
-            try { response = await callAgent(messages, signal); }
+            try { response = await callAgent(messages, signal,budget); }
             catch (error) {
                 assertActive(chatId, signal);
                 if (!errors.length) throw error;
