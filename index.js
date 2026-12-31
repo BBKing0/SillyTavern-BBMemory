@@ -2,7 +2,7 @@ import { userStorageKey, initializeUserStorage, watchUserSession } from './user-
 import { openMemoryOrganization, configureMemoryOrganization } from './memory-organization.js';
 import { captureInjectionContext, initInjectionContextTracking } from './extraction-context.js';
 /**
- * index.js —— BB-Memory v9.6.0 主入口
+ * index.js —— BB-Memory v9.6.2 主入口
  *
  * 五柱架构编排器：NPC档案 / 物品栏 / 里程碑 / 记忆条目 / 实时记忆。
  * 负责初始化、拦截器、UI、斜杠命令。
@@ -116,6 +116,10 @@ function getRealtimeInjectionDepth(settings) {
 }
 
 // ═══ 全局状态 ═══
+import {bridge,temporary,showTemporary,startTemporary,refreshTemporary} from './temporary.js';
+import {resetHits} from './hit-editor.js';
+globalThis.bbMemoryTemporary=bridge;
+globalThis.bbResetHits=()=>{clearInjection();resetHits();};
 let lastRetrievalResult = null;
 let settingsPanelMounted = false;
 let lastObservedChatId = null;
@@ -127,12 +131,12 @@ let chatSwitchSuppressDeletesUntil = 0;
 let sidebarRefreshTimer = null;
 const handledChatSwitchPrompts = new Set();
 
-const SETTINGS_EXPORT_VERSION = '9.6.0';
+const SETTINGS_EXPORT_VERSION = '9.6.2';
 const SETTINGS_EXPORT_KEYS = [
     'enabled',
     'backupTimeoutSeconds','autoLockEdits','shortReplyChars','longEmptyChars','apiMonitor','apiGuard','guardAbsolute','guardBatch','guardRatio','guardMinimum','guardWindow','apiContextLimit',
     'extractionUpdateConfirm', 'extractionRecentMemoryCount', 'dailyMemoryScoreMultiplier', 'dailyMemoryFullSimilarity', 'eventTimeOrder', 'timelineSummaryScope', 'timelineSummaryTimelineId', 'timelineSummaryReminderExchanges',
-    'injectionTemplate', 'tokenBudget', 'tokenBudgetMode', 'maxResults', 'minScoreThreshold', 'floorRecentWindow',
+    'injectionTemplate', 'memoryDisplay', 'tokenBudget', 'tokenBudgetMode', 'maxResults', 'minScoreThreshold', 'floorRecentWindow',
     'eternalInjectionMode', 'eternalUnmatchedMode', 'eternalMatchThreshold',
     'npcInjectionMax', 'itemInjectionMax', 'entityDetailInjectionMaxChars',
     'itemResidentHitCountThreshold', 'itemFallbackInjectionProbability', 'itemFallbackInjectionMax',
@@ -642,7 +646,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
             ? '<BBMemory>\n{{memories}}\n</BBMemory>'
             : settings.injectionTemplate;
         let injectionText = template.includes('{{memories}}')
-            ? template.replace('{{memories}}', text)
+            ? template.replace('{{memories}}', () => text)
             : `${template.trim()}\n${text}`;
         // 旧设置中的自定义外层模板可能仍是 [BB-Memory]；固定补上 XML 外壳，保证升级即生效。
         if (!/<BBMemory\b[^>]*>[\s\S]*<\/BBMemory>/i.test(injectionText)) {
@@ -662,7 +666,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
 
     if (realtimeText.trim()) {
         const realtimeInjectionText = `<BBMemory>\n${realtimeText.trim()}\n</BBMemory>`;
-        // v9.6.0 默认 depth=1：上一条 AI → 实时细节 → 最新用户 → 预设尾部。
+        // v9.6.2 默认 depth=1：上一条 AI → 实时细节 → 最新用户 → 预设尾部。
         // 预设尾部由 ST 随后处理，不计入聊天深度；仅注册独立 system 注入。
         ctx.setExtensionPrompt(REALTIME_INJECTION_KEY, realtimeInjectionText, POSITION_IN_CHAT,
             getRealtimeInjectionDepth(injectionSettings), false, ROLE_SYSTEM);
@@ -719,6 +723,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
 
     lastRetrievalResult = {
         chatId, timestamp: Date.now(),
+        fragments:stats.fragments,titles:stats.titles,
         hits: memoryHitRecords,
         memoryHitsAll: memoryHitRecords,
         memoryCandidateCount: merged.length,
@@ -2414,6 +2419,11 @@ function bindSidebarEvents() {
     bindInput('#bb_daily_memory_score_multiplier', 'dailyMemoryScoreMultiplier', 'number');
     bindInput('#bb_daily_memory_full_similarity', 'dailyMemoryFullSimilarity', 'number');
     bindInput('#bb_event_time_order', 'eventTimeOrder', 'string');
+    refreshTemporary();
+    document.querySelector('#bb_display_config')?.addEventListener('click',async()=>{
+        const {openDisplay}=await import('./hit-editor.js');
+        openDisplay(getChatId()).catch(e=>showToast(e.message,'error'));
+    });
     document.querySelector('#bb_reliability')?.addEventListener('click',()=>openSafetyCenter(getChatId(),'提取待办'));
     document.querySelector('#bb_extraction_review_updates_btn')?.addEventListener('click', async function () {
         const chatId = getChatId();
@@ -3217,6 +3227,10 @@ function showChatSwitchSlotDialog({
                         <span><i class="fa-solid fa-comment-dots"></i> 本窗口现有：<strong>${Number(currentCount || 0)}</strong></span>
                     </div>
                     <label class="bb-slot-switch-field">
+                        <span><input type="checkbox" id="bb_temp_mode"> 临时小剧场 · 空档或分支，自动命名，仅本机保存</span>
+                    </label>
+                    <label hidden id="bb_temp_options"><input type="checkbox" id="bb_temp_extract"> 允许本档自动提取（兼容版 BBPresets 默认暂停灵感和世界任务）</label>
+                    <label class="bb-slot-switch-field">
                         <span>新增 if 分支名称</span>
                         <input class="bb-input" id="bb_slot_switch_branch_name" value="${escapeHtml(branchDefault)}" ${canBranch ? '' : 'disabled'} />
                     </label>
@@ -3243,7 +3257,24 @@ function showChatSwitchSlotDialog({
                 </div>
             </div>`;
 
+        const temp=overlay.querySelector('#bb_temp_mode');
+        temp.onchange=()=>{
+            overlay.querySelector('#bb_temp_options').hidden=!temp.checked;
+            const existing=overlay.querySelector('#bb_slot_switch_existing');
+            if(existing)existing.disabled=temp.checked;
+            for(const id of ['branch_name','empty_name','existing_name']){
+                const input=overlay.querySelector('#bb_slot_switch_'+id);
+                if(input)input.disabled=temp.checked||id==='branch_name'&&!canBranch;
+            }
+            if(temp.checked&&globalThis.bbPresetsInterceptor&&!globalThis.bbPresetsTemporary)
+                showToast('旧版 BBPresets 无法暂停灵感和世界任务，请先关闭旧版联动或更新到 v0.6.3','warning');
+        };
         const done = (value) => {
+            if(value&&temp.checked){
+                if(value.action==='existing')return;
+                if(currentCount>0&&!confirm('将替换本窗口已有的 '+currentCount+' 条本地资料，确认创建独立临时档？'))return;
+                value.temporary=true;value.extract=overlay.querySelector('#bb_temp_extract').checked;
+            }
             overlay.remove();
             resolve(value);
         };
@@ -3256,12 +3287,12 @@ function showChatSwitchSlotDialog({
         overlay.querySelector('#bb_slot_switch_cancel')?.addEventListener('click', () => done(null));
         overlay.querySelector('#bb_slot_switch_branch')?.addEventListener('click', () => {
             const slotName = branchInput?.value?.trim();
-            if (!slotName) { showToast('请输入 if 分支存档名称', 'warning'); return; }
+            if (!slotName&&!temp.checked) { showToast('请输入 if 分支存档名称', 'warning'); return; }
             done({ action: 'branch', slotName });
         });
         overlay.querySelector('#bb_slot_switch_empty')?.addEventListener('click', () => {
             const slotName = emptyInput?.value?.trim();
-            if (!slotName) { showToast('请输入新存档名称', 'warning'); return; }
+            if (!slotName&&!temp.checked) { showToast('请输入新存档名称', 'warning'); return; }
             done({ action: 'new', slotName });
         });
         overlay.querySelector('#bb_slot_switch_existing')?.addEventListener('click', () => {
@@ -3308,7 +3339,7 @@ async function saveObservedChatSlot(charId, chatId, options = {}) {
             return { skipped: true, reason: 'empty', slotName: boundSlot, count: 0 };
         }
         const saved = await saveToSlot(charId, chatId, boundSlot, {
-            syncCloud: false,
+            syncCloud: false, bindChat:false,
             expectChatId: chatId,
         });
         return { ...saved, slotName: boundSlot };
@@ -3348,12 +3379,20 @@ async function maybePromptChatSwitchSlot({ prevChatId, prevCharId, chatId, charI
     try {
         // 1. 先保存上一个窗口 —— 仅当它有明确绑定时
         if (switched && prevChatId && prevCharId) {
-            await saveObservedChatSlot(prevCharId, prevChatId);
+            const left=temporary(prevChatId,prevCharId);
+            await saveObservedChatSlot(prevCharId, prevChatId,{allowEmpty:!!left});
+            if(left)await showTemporary(left);
+            if(getChatId()!==chatId)return;
         }
 
         // 2. 当前窗口有明确绑定 -> 按绑定加载
         const boundSlot = getBoundSlotName(charId, chatId);
         if (boundSlot) {
+            if(temporary(chatId,charId)){
+                updateSettings({currentSlotName:boundSlot});refreshTemporary();
+                showTopNotification('当前为临时小剧场 · '+boundSlot+'，可在设置中转长期','info');
+                return;
+            }
             const currentSlot = getSettings().currentSlotName || 'default';
             if (switched || currentSlot !== boundSlot) {
                 await loadBoundSlotForObservedChat(charId, chatId, boundSlot, currentSlot);
@@ -3394,9 +3433,10 @@ async function maybePromptChatSwitchSlot({ prevChatId, prevCharId, chatId, charI
             currentChatId: chatId,
             currentCount: currentSummary.count || 0,
             isBranch,
-            existingSlots: await listSlots(charId),
+            existingSlots: (await listSlots(charId)).filter(s=>!getSettings().temporarySlots?.some(r=>r.character===charId&&r.name===s.name)),
         });
         chatSwitchPromptOpen = false;
+        if(chatId!==getChatId()||charId!==getCharacterId())return;
 
         // 「稍后处理」不再留下悬空状态：自动落一个专属新槽，
         // 这样后续自动保存有明确目标，不会误伤任何已有存档。
@@ -3419,7 +3459,11 @@ async function maybePromptChatSwitchSlot({ prevChatId, prevCharId, chatId, charI
 
         const progress = createProgressToast('正在切换 BB-Memory 存档...');
         try {
-            if (choice.action === 'branch') {
+            if(getChatId()!==chatId)return;
+            if(choice.temporary){
+                const temp=await startTemporary(charId,chatId,choice.action==='branch'?sourceSlot:'',choice.extract);
+                showTopNotification('已进入 '+temp.name+' · 自动提取'+(temp.extract?'随全局':'已暂停')+' · 设置中可转长期','success');
+            }else if (choice.action === 'branch') {
                 if (!sourceSlot) throw new Error('没有可作为分支基础的已绑定存档');
                 progress && (progress.textContent = '正在复制当前存档为 if 分支...');
                 await cloneSlot(charId, sourceSlot, choice.slotName, { syncCloud: false, boundChatId: chatId });
@@ -3446,9 +3490,12 @@ async function maybePromptChatSwitchSlot({ prevChatId, prevCharId, chatId, charI
             }
             refreshSidebar();
             refreshFloatingHubData();
+            if(progress)progress.textContent='存档切换完成';
+        } catch(e) {
+            if(progress)progress.textContent='切换未完成';
+            throw e;
         } finally {
             if (progress) {
-                progress.textContent = '存档切换完成';
                 setTimeout(() => progress.remove(), 1200);
             }
         }
@@ -4008,6 +4055,7 @@ function countDeleteResult(result) {
 async function onChatChanged() {
     chatSwitchSuppressDeletesUntil = Date.now() + 5000;
     clearPendingDeletionChecks('chat-switch');
+    resetHits();refreshTemporary();
     clearInjection();
     lastRetrievalResult = null;
 
@@ -4163,6 +4211,7 @@ function getMilestoneHitGroups(result = lastRetrievalResult) {
 
 function getRetrievalHitTotal(result = lastRetrievalResult) {
     if (!result) return 0;
+    if(result.fragments)return result.fragments.length;
     const milestoneHits = getMilestoneHitGroups(result);
     const tlCount = (milestoneHits.foreshadow?.length || 0)
         + (milestoneHits.ongoing?.length || 0)
@@ -4189,6 +4238,7 @@ function renderHitGroup(label, icon, countLabel, html, options = {}) {
 
 async function renderHubHitList(listEl, chatId) {
     const result = lastRetrievalResult;
+    if(result?.fragments)return displayHits(listEl,result);
     const typeIcons = { fact: 'fa-lightbulb', event: 'fa-film', emotion: 'fa-heart', habit: 'fa-repeat' };
     const levelColors = { L4: '#ce93d8', L3: '#4fc3f7', L2: '#ffb74d', L1: '#9e9e9e' };
     const tierColors = { core: '#ce93d8', important: '#4fc3f7', minor: '#ffb74d', background: '#9e9e9e', key: '#ce93d8', equipped: '#4fc3f7', clue: '#ffb74d', consumable: '#9e9e9e' };
@@ -4281,6 +4331,7 @@ function injectFloatingHub() {
                 <i class="fa-solid fa-floppy-disk"></i>
                 <span>快速保存</span>
             </div>
+            <div class="bb-floating-menu-item" id="bb_hub_temporary" style="display:none;cursor:pointer"></div>
             <div class="bb-floating-menu-item bb-floating-menu-action" id="bb_hub_hit_info" data-action="toggle_hit_list">
                 <i class="fa-solid fa-bullseye"></i>
                 <span>本轮命中：<strong id="bb_hub_hit_count">-</strong> 条</span>
@@ -4456,6 +4507,7 @@ function toggleFloatingMenu() {
 }
 
 async function refreshFloatingHubData() {
+    refreshTemporary();
     const hitCountEl = document.getElementById('bb_hub_hit_count');
     if (hitCountEl) {
         // v8.2.3 显示当次检索实时命中数，而非历史累积 hitCount
@@ -4655,6 +4707,7 @@ async function handleFloatingMenuAction(action) {
                 }
                 const result = await saveToSlot(charId, chatId, slotName, { expectChatId: chatId });
                 const count = typeof result === 'object' ? result.count : result;
+                if(result.temporary){showTopNotification('临时小剧场已在本地保存 '+count+' 条，未上传云端','success');break;}
                 const cloudTip = '，本地已保存，'+(result.cloudSynced?'已提交索引':'索引未提交')+'，'+
                     (result.cloudDataSynced?'已提交完整数据，向量独立同步':'完整数据未同步，保留原云端版本');
                 showTopNotification(`已保存 ${count} 条到「${slotName}」${cloudTip}`, result?.cloudDataSynced && result.cloudSynced ? 'success' : 'warning');
@@ -4700,7 +4753,7 @@ async function handleFloatingMenuAction(action) {
 async function init() {
     try { await initializeUserStorage(); watchUserSession(); }
     catch (error) { showToast(error.message, 'error'); _bbInitCalled = false; return; }
-    console.log('[BB-Memory] v9.6.0 初始化开始...');
+    console.log('[BB-Memory] v9.6.2 初始化开始...');
 
     // 确保默认设置
     getSettings();
@@ -4897,7 +4950,7 @@ async function init() {
         refreshExtractionFloorStatus();
     }, 500);
 
-    console.log('[BB-Memory] v9.6.0 初始化完成');
+    console.log('[BB-Memory] v9.6.2 初始化完成');
 }
 
 // v6.1: MutationObserver 监听 .mes 删除事件 → 自动清理关联记忆
@@ -5085,6 +5138,10 @@ function refreshSidebar() {
     }
 }
 
+async function displayHits(el,result){
+    const {renderHits}=await import('./hit-editor.js');
+    if(lastRetrievalResult===result&&getChatId()===result.chatId)renderHits(el,result);
+}
 function updateSidebarHitList() {
     const result = lastRetrievalResult;
     const listEl = document.getElementById('bb_sidebar_hit_list');
@@ -5100,6 +5157,7 @@ function updateSidebarHitList() {
         const d = new Date(result.timestamp);
         tsEl.textContent = d.toLocaleTimeString();
     }
+    if(result.fragments)return displayHits(listEl,result);
 
     const typeIcons = { fact: 'fa-lightbulb', event: 'fa-film', emotion: 'fa-heart', habit: 'fa-repeat' };
     const levelColors = { L4: '#ce93d8', L3: '#4fc3f7', L2: '#ffb74d', L1: '#9e9e9e' };

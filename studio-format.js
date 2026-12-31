@@ -5,7 +5,7 @@ export const fullSchema='bb-memory-vector-ref-v1', partialSchema='bb-studio-part
 export const projectSchema='bb-studio-project-v1', patchSchema='bb-studio-changes-v1';
 export const compactSchema='bb-studio-compact-v1';
 const textFields=('title content summary name role label note notes description text event impact status storyTime period '+
-    'dayLabel personality biography appearance location significance owner indexCard subject target verbatim value relation reason region').split(' ');
+    'category dayLabel personality biography appearance location significance owner indexCard subject target verbatim value relation reason region').split(' ');
 const unsafe=k=>['__proto__','prototype','constructor'].includes(k);
 export function parseFile(text){
     return JSON.parse(text,(k,v)=>{
@@ -52,8 +52,9 @@ export function selectGroups(project,scope){
     }
     return {schema:partialSchema,origin:project.base.origin,scope,exportedAt:Date.now(),dependencies:referenceErrors(data),data};
 }
+const optionalText=['category','biography','summary','storyTime','verbatim','indexCard','note','description'];
 function editable(row,key){
-    if(!textFields.includes(key)||typeof row[key]!=='string'||row.allowInjection===false)return false;
+    if(!textFields.includes(key)||(typeof row[key]!=='string'&&!(row[key]==null&&optionalText.includes(key)))||row.allowInjection===false)return false;
     try{checkLocked(row,{...row,[key]:row[key]+' '});return true;}catch{return false;}
 }
 export function compact(project,group){
@@ -171,7 +172,7 @@ export function previewChanges(prev,origin,file){
                     if(!same(row,op.before))throw Error('删除目标已更新');
                     mutate(next,k,op);maps.get(k).delete(id);
                 }else{
-                    if(!editable(row,field)||typeof value!=='string'||typeof op.before!=='string')throw Error('字段不可编辑或已锁定');
+                    if(!editable(row,field)||typeof value!=='string'||typeof op.before!=='string'&&!(op.before==null&&optionalText.includes(field)))throw Error('字段不可编辑或已锁定');
                     if(!same(row[field],op.before))throw Error('酒馆现值 '+JSON.stringify(row[field]));
                     row[field]=value;invalidate(row,k);
                 }

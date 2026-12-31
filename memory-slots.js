@@ -117,6 +117,7 @@ export function bindChatToSlot(charId, chatId, slotName, options = {}) {
     if (!c || !ch) return null;
 
     const bindings = normalizeChatSlotBindings(getSettings().chatSlotBindings);
+    checkTemporary(c,ch,name);
     const existing = bindings.entries?.[c]?.[ch] || null;
     if (existing?.slotName && options.overwrite === false) {
         if (options.updateCurrent !== false) updateSettings({ currentSlotName: existing.slotName });
@@ -508,12 +509,37 @@ async function updateSlotIndex(charId, slots) {
  * 将当前聊天记忆保存到指定槽（覆盖式）
  * v8.5.1 同步槽数据到 chatMetadata 实现跨设备共享
  */
+function checkTemporary(charId,chatId,slotName){
+    const temp=getSettings().temporarySlots?.find(r=>r.character===charId&&(r.chat===String(chatId)||r.name===slotName));
+    if(temp&&(temp.name!==slotName||temp.chat!==String(chatId)))throw Error('请在临时小剧场中转长期后操作');
+    return temp;
+}
+export async function verifyTemporarySlot(row){
+    const {character,chat,name,token}=row;
+    const raw=await getLocalForage().getItem(slotKey(character,name));
+    if(!token||raw?._temporaryToken!==token||raw?._slotBoundChatId!==chat||
+        checkTemporary(character,chat,name)?.token!==token)throw Error('本机缺少匹配的临时副本，请回原设备操作');
+}
+export async function removeLocalTemporary(row){
+    await verifyTemporarySlot(row);
+    const {character,chat,name,token}=row;
+    if(!token||checkTemporary(character,chat,name)?.token!==token||await getSlotOwnerChatId(character,name)!==chat||
+        String(getSTContext().chatId)===chat)throw Error('临时档归属已变化');
+    await getLocalForage().removeItem(slotKey(character,name));
+    await updateSlotIndex(character,(await listSlots(character)).filter(s=>s.name!==name));
+}
 export async function saveToSlot(charId, chatId, slotName, options = {}) {
+    const temp=checkTemporary(charId,chatId,slotName);
+    if(temp){await verifyTemporarySlot(temp);options={...options,syncCloud:false,force:false};}
     if (!charId || !chatId) throw new Error('无法获取角色或聊天ID');
 
     const data = await readAllPillarData(chatId);
     const lf = getLocalForage();
     const existing = await lf.getItem(slotKey(charId, slotName));
+    if(temp){
+        if(existing?._temporaryToken!==temp.token)throw Error('临时档身份变化，未保存');
+        data._temporaryToken=temp.token;
+    }
     assertSlotOwnership(existing, chatId, slotName, options);
     const now = Date.now();
     data._slotEmpty = totalCount(data) === 0;
@@ -544,6 +570,7 @@ export async function saveToSlot(charId, chatId, slotName, options = {}) {
     return {
         count: totalCount(cleanData),
         data: cleanData,
+        temporary:!!temp,
         cloudSynced: indexSynced,
         cloudDataSynced: dataSynced,
         cloudDataSize: jsonSize,
@@ -586,6 +613,7 @@ export async function cloneSlot(charId, sourceSlotName, targetSlotName, options 
     data._slotCreatedAt = now;
     data._slotUpdatedAt = now;
     data._slotBranchedFrom = sourceName;
+    if(options.temporaryToken)data._temporaryToken=options.temporaryToken;
     // v9.3.1 副本不继承来源槽的归属聊天，否则 if 分支会"继承"正剧的归属，
     // 之后的自动保存就会写回正剧存档（分支串档 bug 的一条路径）。
     data._slotBoundChatId = String(options.boundChatId || '');
@@ -628,6 +656,8 @@ export async function cloneSlot(charId, sourceSlotName, targetSlotName, options 
  * v8.2.0 仅在当前聊天已有数据时重新生成 ID 以避免冲突
  */
 export async function loadFromSlot(charId, chatId, slotName, options = {}) {
+    const temp=checkTemporary(charId,chatId,slotName);
+    if(temp)await verifyTemporarySlot(temp);
     if (!charId || !chatId) throw new Error('无法获取角色或聊天ID');
 
     const lf = getLocalForage();
@@ -655,6 +685,7 @@ export async function loadFromSlot(charId, chatId, slotName, options = {}) {
     const current=await readAllPillarData(chatId);
     const missing=missingGroups(raw);
     for(const k of missing)if(Object.hasOwn(current,k))data[k]=current[k];
+    globalThis.bbResetHits?.();
     await writeAllPillarData(chatId, data);
     if (options.bindChat !== false) {
         bindChatToSlot(charId, chatId, slotName);
@@ -706,7 +737,7 @@ export async function getSlotOwnerChatId(charId, slotName) {
 /**
  * 创建新的空存档槽
  */
-export async function createEmptySlot(charId, slotName) {
+export async function createEmptySlot(charId, slotName,{localOnly=false,temporaryToken}={}) {
     if (!charId) throw new Error('无法获取角色ID');
     if (!slotName || !slotName.trim()) throw new Error('槽名不能为空');
 
@@ -721,7 +752,9 @@ export async function createEmptySlot(charId, slotName) {
         throw new Error(`云端已存在同名存档 "${name}"，请先拉取云端存档`);
     }
 
-    await lf.setItem(slotKey(charId, name), createEmptySlotData());
+    const empty=createEmptySlotData();
+    if(temporaryToken)empty._temporaryToken=temporaryToken;
+    await lf.setItem(slotKey(charId, name), empty);
     const slots = await listSlots(charId);
     // v8.2.5 修复：listSlots 优先走索引读取，新槽尚未入索引，需手动补入
     if (!slots.find(s => s.name === name)) {
@@ -729,6 +762,7 @@ export async function createEmptySlot(charId, slotName) {
     }
     await updateSlotIndex(charId, slots);
 
+    if(localOnly)return {name,cloudSynced:false,cloudDataSynced:false};
     await removeSlotDataFromChatMetadata(name, null, charId);
     const indexSynced = await syncSlotIndexToChatMetadata(charId);
 
@@ -740,6 +774,7 @@ export async function createEmptySlot(charId, slotName) {
  * v8.2.0 仅从 localforage 删除，不涉及 chatMetadata
  */
 export async function deleteSlot(charId, slotName) {
+    checkTemporary(charId,null,slotName);
     if (!charId) throw new Error('无法获取角色ID');
     if (slotName === 'default') throw new Error('不能删除默认存档');
 
@@ -795,7 +830,7 @@ export async function exportSlot(charId, slotName) {
     for(const k of missingGroups(raw))delete cleanData[k];
     const vectorPack = await buildVectorPack('', cleanData, { sourceSlot: slotName });
     const archive = {
-        version: '9.6.0',
+        version: '9.6.2',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         source: 'slot',
@@ -908,6 +943,7 @@ async function syncSlotIndexToChatMetadata(charId, options = {}) {
     if (options.removeSlotName) delete index.slots[options.removeSlotName];
     for (const s of slots) {
         if (s.localAvailable === false || s.remoteIndexOnly) continue;
+        if(getSettings().temporarySlots?.some(r=>r.character===charId&&r.name===s.name))continue;
         const counts = await getSlotPillarCounts(charId, s.name);
         index.slots[s.name] = {
             ts: Date.now(),
@@ -1011,6 +1047,7 @@ export function getCloudVectorSlot(charId) {
 }
 
 export async function pushSlotVectorsToCloud(charId, slotName) {
+    checkTemporary(charId,null,slotName);
     if (!charId) throw new Error('无法获取角色ID');
     const name = String(slotName || '').trim();
     if (!name) throw new Error('存档名不能为空');
@@ -1030,7 +1067,7 @@ export async function pushSlotVectorsToCloud(charId, slotName) {
     await normalizeDataEmbeddingsToRefs('', normalized);
     const vectorPack = await buildVectorPack('', normalized, { sourceSlot: name });
     const payload = {
-        version: '9.6.0',
+        version: '9.6.2',
         schema: 'bb-memory-cloud-vector-slot-v1',
         charId,
         slotName: name,
@@ -1179,6 +1216,7 @@ export function getRemoteSlotIndex(charId) {
  * 返回写入的条目数，失败返回 null
  */
 export async function pullSlotFromChatMetadata(charId, slotName) {
+    checkTemporary(charId,null,slotName);
     const ctx = getSTContext();
     if (!ctx || !ctx.chatMetadata) return null;
 

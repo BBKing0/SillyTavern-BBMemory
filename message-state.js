@@ -385,6 +385,7 @@ export async function markExchangeProcessed(chatId, hash) {
  */
 export async function syncMessageVisibility(windowOverride) {
     const ctx = getContext();
+    if(windowOverride==null&&getSettings().temporarySlots?.some(r=>r.chat===String(ctx.chatId)&&!r.extract))return {hiddenCount:0,pendingCount:0};
     const chat = ctx.chat;
     if (!chat || chat.length <= 1) return { hiddenCount: 0 };
 

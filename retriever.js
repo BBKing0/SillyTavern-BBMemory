@@ -1,3 +1,4 @@
+import { displayText,traceFragments } from './injection-display.js';
 import { planSettlement } from './realtime-lifecycle.js';
 /**
  * retriever.js —— BB-Memory v9.4.5 检索与注入系统
@@ -895,7 +896,7 @@ function isRecentSourceMemory(m, chatLength = 0, settings = getSettings()) {
     return sourceFloor >= Math.max(0, totalFloors - windowSize);
 }
 
-function formatMemoryLine(m, chatLength = 0, level = 'L2', settings = getSettings()) {
+export function formatMemoryLine(m, chatLength = 0, level = 'L2', settings = getSettings()) {
     const daily = isDailyMemory(m);
     const eternal = !daily && m.memoryTier === 'eternal';
     const isResident = isResidentMemory(m, settings);
@@ -1156,6 +1157,7 @@ function makeBudgetItem(text, options = {}) {
         collection: options.collection || '',
         id: options.id || '',
         ids: options.ids || [],
+        refs:options.refs,
         flagKey: options.flagKey || '',
         memoryInjection: options.memoryInjection || null,
     };
@@ -1571,7 +1573,9 @@ export async function buildMemoryInjectionPrompt({ npcProfiles, items, milestone
                 else if (memory.memoryTier === 'transient') level = 'L2';
                 else if (isRecentSourceMemory(memory, chatLength, activeSettings)) level = 'L3';
             }
-            const line = `${displayIndex}.${formatMemoryLine(memory, chatLength, level, activeSettings)}`;
+            const rendered=displayText(memory,formatMemoryLine(memory,chatLength,level,activeSettings),activeSettings.memoryDisplay);
+            if(!rendered){displayIndex--;continue;}
+            const line=displayIndex+'.'+rendered;
             memoryItems.push(makeBudgetItem(line, {
                 resident,
                 priority: priorityForMemory(memory, level, activeSettings),
@@ -1609,7 +1613,8 @@ export async function buildMemoryInjectionPrompt({ npcProfiles, items, milestone
     if (clueBoard && typeof clueBoard === 'object') {
         const { hasActiveClues, buildClueBoardInjection } = await import('./clue-board.js');
         if (hasActiveClues(clueBoard)) {
-            const clueLines = buildClueBoardInjection(clueBoard)
+            const trace=[];
+            const clueLines = buildClueBoardInjection(clueBoard,trace)
                 .split('\n')
                 .map(line => line.trimEnd())
                 .filter(line => line.trim());
@@ -1619,7 +1624,8 @@ export async function buildMemoryInjectionPrompt({ npcProfiles, items, milestone
                 budgetSections.push(makeBudgetSection(
                     'clue',
                     clueHeader,
-                    clueBody.map(line => makeBudgetItem(line, {
+                    clueBody.map((line,i) => makeBudgetItem(line, {
+                        refs:trace[i+(clueLines.length>1?1:0)],
                         priority: 4,
                         flagKey: 'clueBoard',
                     }))
@@ -1655,6 +1661,9 @@ export async function buildMemoryInjectionPrompt({ npcProfiles, items, milestone
     const allocation = allocateBudgetSections(budgetSections, activeSettings, tokenBudget);
     const text = allocation.renderedSections.join('\n\n');
     const stats = buildInjectionStats(allocation.selectedItems);
+    stats.fragments=traceFragments(allocation.selectedItems,realtime.lines);
+    const titles=rows=>Object.fromEntries((rows||[]).map(r=>[r.id,r.name||r.label||r.title||r.note||r.text||r.type]));
+    stats.titles={realtime:titles(realtimeEntries),map:titles(Object.values(mapData?.locations||{})),clue:titles(clueBoard?.nodes),connection:titles(clueBoard?.connections)};
     stats.realtimeKinds = realtime.lines.map(line => line.kind);
     stats.realtimeCount = stats.realtimeKinds.length;
     stats.realtimeEntryCount = realtime.injectedCount;

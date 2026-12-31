@@ -74,6 +74,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
     injectionTemplate: '<BBMemory>\n{{memories}}\n</BBMemory>',
     // 检索
+    temporarySlots:[],
+    memoryDisplay:{mode:'auto',fallback:'skip',fields:[]},
     tokenBudget: 800,
     tokenBudgetMode: 'resident_unlimited', // 'resident_unlimited' | 'strict_total'
     maxResults: 10,
@@ -1752,7 +1754,7 @@ async function checkDiversityLimit(chatId, collection, entry, targetTier) {
 //  批量清除
 // ═══════════════════════════════════════════════════════════
 
-export async function clearAllData(chatId) {
+export async function clearAllData(chatId,{localOnly=false}={}) {
     const lf = getLocalForage();
     await Promise.all([
         lf.removeItem(storageKey('npc', chatId)),
@@ -1779,10 +1781,11 @@ export async function clearAllData(chatId) {
         lf.removeItem('bb_timeline_organization_draft_chat_' + chatId + '_merge'),
         lf.removeItem('bb_timeline_organization_draft_latest_chat_' + chatId),
     ]);
+    if(localOnly)return;
     const ctx = getContext();
     if (!ctx.chatMetadata) ctx.chatMetadata = {};
     ctx.chatMetadata[BACKUP_METADATA_KEY] = JSON.stringify({
-        version: '9.6.0',
+        version: '9.6.2',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2135,6 +2138,7 @@ export async function cleanupChatMetadataBloat() {
 }
 
 export async function exportMemoriesToChatMetadata(chatId, options = {}) {
+    if(getSettings().temporarySlots?.some(r=>r.chat===String(chatId)))throw Error('临时档仅在本机保存，请先转长期');
     const [{ getMap }, { getClueBoard }] = await Promise.all([
         import('./map-store.js'),
         import('./clue-board.js'),
@@ -2163,7 +2167,7 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         realtime,
     };
     const backup = {
-        version: '9.6.0',
+        version: '9.6.2',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2364,7 +2368,7 @@ async function restoreClueBoardBackup(chatId, backupBoard, idMaps = {}) {
 
 async function restoreBackupPayload(chatId, backup) {
     if (!backup || typeof backup !== 'object') return { restored: 0, skipped: 0, merged: 0 };
-    if(backup.schema==='bb-memory-vector-ref-v1'&&backup.version==='9.6.0'&&backup.data){
+    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2'].includes(backup.version)&&backup.data){
         const {readLibrary,commitLibrary}=await import('./library-ops.js');
         const {previewArchive}=await import('./studio-import.js');
         const {watchSource}=await import('./extraction-safety.js');
@@ -2551,6 +2555,7 @@ async function restoreRealtimeBackup(chatId, entries, idMaps = {}) {
 }
 
 export async function importMemoriesFromChatMetadata(chatId) {
+    if(getSettings().temporarySlots?.some(r=>r.chat===String(chatId)))return {restored:0,skipped:0,merged:0,error:'临时档不自动恢复云端数据'};
     const ctx = getContext();
     const json = ctx.chatMetadata?.[BACKUP_METADATA_KEY];
     if (!json) return { restored: 0, skipped: 0, merged: 0 };
@@ -2579,6 +2584,7 @@ let backupTimers = new Map();
 let lastAutoBackupTime = 0;
 
 export function scheduleAutoBackup(chatId) {
+    if(getSettings().temporarySlots?.some(r=>r.chat===String(chatId)))return false;
     const settings = getSettings();
     if (!settings.autoBackupEnabled) return;
     if (!chatId) return;
@@ -2986,7 +2992,7 @@ export async function exportMemories(chatId) {
     await normalizeDataEmbeddingsToRefs(chatId, data);
     const vectorPack = await buildVectorPack(chatId, data);
     return JSON.stringify({
-        version: '9.6.0',
+        version: '9.6.2',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         origin:(await import('./library-ops.js')).librarySource(chatId),

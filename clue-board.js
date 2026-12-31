@@ -217,7 +217,7 @@ export function getClueBoardPromptTemplates() {
     ];
 }
 
-export function buildClueBoardInjection(board) {
+export function buildClueBoardInjection(board,trace) {
     if (!hasActiveClues(board)) return '';
 
     const nodeMap = new Map();
@@ -251,10 +251,11 @@ export function buildClueBoardInjection(board) {
     const roots = board.nodes
         .filter(n => (outgoing.get(n.id) || []).length > 0 && (incoming.get(n.id) || []).length === 0)
         .slice(0, 3);
-    const chainLines = [];
+    const chainLines = [], refs=new Map();
+    const node=n=>({pillar:'clue',id:n.id}),edge=c=>({pillar:'connection',id:c.id});
     for (const root of roots) {
         const visited = new Set([root.id]);
-        const names = [root.label || root.id];
+        const names = [root.label || root.id], path=[node(root)];
         let current = root;
         for (let depth = 0; depth < 4; depth++) {
             const nextConn = (outgoing.get(current.id) || [])
@@ -265,9 +266,10 @@ export function buildClueBoardInjection(board) {
             if (!nextNode) break;
             names.push(`${CONN_TYPE_LABEL[nextConn.type] || '→关联→'} ${nextNode.label || nextNode.id}`);
             visited.add(nextNode.id);
+            path.push(node(nextNode),edge(nextConn));
             current = nextNode;
         }
-        if (names.length > 1) chainLines.push('● ' + names.join(' '));
+        if(names.length>1){chainLines.push('● '+names.join(' '));refs.set(lines.length+chainLines.length,path);}
     }
     if (chainLines.length) {
         lines.push('关键推理链：');
@@ -292,15 +294,19 @@ export function buildClueBoardInjection(board) {
         const fromDegree = `${incoming.get(fromNode.id)?.length || 0}入/${outgoing.get(fromNode.id)?.length || 0}出`;
         const toDegree = `${incoming.get(toNode.id)?.length || 0}入/${outgoing.get(toNode.id)?.length || 0}出`;
 
+        refs.set(lines.length,[node(fromNode),node(toNode),edge(conn)]);
         lines.push(`● [${fromLabel}] ${typeStr} [${toLabel}]（${confStr}；${fromLabel}:${fromDegree}，${toLabel}:${toDegree}）`);
 
         if (fromNode.note) {
+            refs.set(lines.length,[node(fromNode)]);
             lines.push(`  玩家推测：${fromNode.note}`);
         }
         if (toNode.note && toNode.note !== fromNode.note) {
+            refs.set(lines.length,[node(toNode)]);
             lines.push(`  相关备注：${toNode.note}`);
         }
         if (conn.label) {
+            refs.set(lines.length,[edge(conn)]);
             lines.push(`  备注：${conn.label}`);
         }
     }
@@ -308,6 +314,8 @@ export function buildClueBoardInjection(board) {
     // 孤立节点：单独列出
     for (const n of board.nodes) {
         if (!connectedNodes.has(n.id)) {
+            refs.set(lines.length,[node(n)]);
+            refs.set(lines.length+1,[node(n)]);
             lines.push(`● [${n.label || n.id}]（待连线）`);
             if (n.note) lines.push(`  玩家备注：${n.note}`);
         }
@@ -319,6 +327,7 @@ export function buildClueBoardInjection(board) {
         .map(line => line.trimEnd())
         .filter(line => line.trim()));
 
+    if(trace)lines.forEach((line,i)=>String(line).split('\n').forEach(part=>{if(part.trim())trace.push(refs.get(i)||[]);}));
     return lines.join('\n');
 }
 

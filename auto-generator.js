@@ -976,12 +976,16 @@ function getChatId() {
 
 // ═══ 核心：消息接收处理 ═══
 
+function pausedTemporary(chatId){
+    return getSettings().temporarySlots?.some(row=>row.chat===String(chatId)&&!row.extract);
+}
 export async function onMessageReceived(_messageIndex, options = {}) {
     const settings = getSettings();
     if (!settings.enabled || !settings.autoGenEnabled) return { skipped: true, reason: 'disabled' };
 
     const chatId = getChatId();
     if (!chatId) return { skipped: true, reason: 'no-chat' };
+    if(pausedTemporary(chatId))return {skipped:true,reason:'temporary'};
 
     const verify=watchSource(chatId);
     // 防抖
@@ -995,7 +999,7 @@ export async function onMessageReceived(_messageIndex, options = {}) {
         processingTimer = setTimeout(() => {
             processingTimer = null;
             const waiters = pendingProcessingWaiters.splice(0);
-            const run = processingChain.then(() => { verify(); return processLatestExchange(chatId); });
+            const run = processingChain.then(() => { verify();return pausedTemporary(chatId)?{skipped:true,reason:'temporary'}:processLatestExchange(chatId); });
             processingChain = run.catch(() => {});
             run.then(
                 result => waiters.forEach(waiter => waiter.resolve(result)),

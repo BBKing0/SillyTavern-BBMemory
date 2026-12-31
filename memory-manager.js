@@ -2217,7 +2217,8 @@ function bindSlotEvents(overlay, chatId, charId, slotsEl) {
                 }
                 const result = await saveToSlot(charId, chatId, slotName, { force: true });
                 let syncTip;
-                if (result.cloudDataSynced) {
+                if(result.temporary)syncTip='，临时档仅在本地保存';
+                else if (result.cloudDataSynced) {
                     syncTip = `，完整槽已提交，${result.cloudSynced?'索引已提交':'索引未提交'}，向量独立同步 (${(result.cloudDataSize / 1024).toFixed(0)}KB)`;
                 } else if (result.cloudSynced) {
                     const sizeInfo = result.cloudDataSize ? ` (${(result.cloudDataSize / 1024).toFixed(0)}KB${result.cloudDataSize>result.cloudDataLimit?' 超过上限':' 完整数据未同步'})` : '';
@@ -2225,7 +2226,7 @@ function bindSlotEvents(overlay, chatId, charId, slotsEl) {
                 } else {
                     syncTip = '（本地已保存，云端不可用）';
                 }
-                showToast(`已保存 ${result.count} 条到「${slotName}」${syncTip}`, result.cloudDataSynced ? 'success' : 'warning');
+                showToast(`已保存 ${result.count} 条到「${slotName}」${syncTip}`, result.temporary||result.cloudDataSynced ? 'success' : 'warning');
                 updateSettings({ currentSlotName: slotName });
                 await renderSlotsPanel(overlay, chatId, result.data);
                 updateCurrentSlotBar(overlay, chatId, result.data);
