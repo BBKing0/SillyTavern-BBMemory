@@ -117,4 +117,20 @@ await test('只有未命中永恒时清空上轮提示与命中上下文', async
     assert.equal(prompts.get('bb_memory_injection').text, '');
     assert.ok(Object.values(ctx.chat[0].extra.bbMemoryInjectionContext.entriesByPillar).every(ids => ids.length === 0));
 });
+await test('世界回报只清理生成副本，场景与实际命中同步',async()=>{
+    const {prepareWorld}=await import('../world.js');
+    const {plainStory,emptyWorld}=await import('../world-model.js');
+    const map={locations:{platform:{id:'platform',name:'月台',edges:[]}},world:emptyWorld()};
+    map.world.events.push({id:'start',day:3,period:'清晨',place:'platform',people:[]});
+    Object.assign(sandbox,{prepareWorld,plainStory,getMap:async()=>map});
+    store.updateSettings({worldEnabled:true,worldReport:'inline'});
+    const original={mes:'等车[BB_WORLD]{"day":3}[/BB_WORLD]'};
+    ctx.chat.unshift(original);
+    const copy=[...ctx.chat];
+    await sandbox.bbMemoryInterceptor(copy,8192,null,'normal');
+    assert.equal(copy[0].mes,'等车');assert.match(original.mes,/BB_WORLD/);
+    assert.match(prompts.get('bb_memory_injection').text,/第3天 清晨/);
+    assert.ok(frame.some(r=>r.collection==='map'&&r.id==='platform'));
+    assert.ok(actual.stats.fragments.some(f=>f.pillar==='map'&&f.text.includes('月台')));
+});
 console.log(`${checks} actual eternal interceptor regression groups passed`);

@@ -239,6 +239,8 @@ export function buildClueBoardInjection(board,trace) {
         .split('\n')
         .map(line => line.trimEnd())
         .filter(line => line.trim());
+    const narrative={fixed:'固定真相，只调整揭露顺序和反证，不改变幕后答案。',dynamic:'动态真相，仅在尚未确定的部分选择符合证据的解释。',free:'自由叙事，可以重排未发生的情节。'};
+    lines.unshift('玩家推测不是事实。'+(narrative[settings.clueNarrative]||narrative.fixed)+'不改已确认事实与人工锁定内容，不提前泄露真相。');
     lines.push('');
 
     const confidenceWeight = { high: 3, medium: 2, low: 1 };
@@ -393,10 +395,14 @@ export async function openClueBoard(chatId) {
             <span class="bb-clue-count" style="font-size:0.78em;opacity:0.5;margin-left:6px;">${board.nodes.length} 节点 · ${board.connections.length} 连线</span>
         </div>
         <button class="bb-clue-edit-btn menu_button" style="font-size:0.7em;padding:2px 6px;${editMode ? 'background:var(--SmartThemeQuoteColor,#4caf50);color:#fff;' : ''}" title="编辑布局">${editMode ? '✏️' : '🔒'}</button>
+        <select class="bb-clue-story" aria-label="推理叙事" style="max-width:7em"><option value="fixed">固定真相</option><option value="dynamic">动态真相</option><option value="free">自由叙事</option></select>
         <button class="bb-clue-view-btn menu_button" style="font-size:0.72em;padding:2px 8px;" title="切换视图">🗺 空间</button>
         <button class="bb-clue-close-btn" style="background:none;border:none;color:inherit;font-size:22px;cursor:pointer;opacity:0.6;line-height:1;padding:0 4px;">&times;</button>
     `;
     header.querySelector('.bb-clue-close-btn').addEventListener('click', () => closeOverlay());
+    const story=header.querySelector('.bb-clue-story');
+    story.value=getSettings().clueNarrative||'fixed';
+    story.onchange=async()=>{(await import('./memory-store.js')).updateSettings({clueNarrative:story.value});globalThis.bbMemoryShowToast?.('叙事模式已更新，下轮生效','success');};
     header.querySelector('.bb-clue-view-btn').addEventListener('click', () => {
         viewMode = viewMode === 'list' ? 'spatial' : 'list';
         header.querySelector('.bb-clue-view-btn').textContent = viewMode === 'list' ? '🗺 空间' : '📋 列表';

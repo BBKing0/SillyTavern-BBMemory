@@ -218,7 +218,7 @@ function extractTokens(text) {
         .filter(t => t.length >= 2);
 }
 
-function estimateTokens(text) {
+export function estimateTokens(text) {
     if (!text) return 0;
     const cjk = text.match(/[一-鿿぀-ヿ가-힯]/g);
     const cjkTokens = cjk ? cjk.length * 1.5 : 0;

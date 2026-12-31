@@ -932,7 +932,9 @@ function sourceKindLabel(kind) {
     return ({ character: '角色卡', worldbook: '世界书', chat: '聊天记录', draft: '草稿' })[kind] || kind;
 }
 
+import {plainStory} from './world-model.js';
 function stripHtml(text) {
+    text=plainStory(text);
     const div = document.createElement('div');
     div.innerHTML = String(text || '');
     return div.textContent || div.innerText || '';

@@ -91,7 +91,15 @@ const layout = async (page, width, selectors) => {
 const form = page => page.locator('.bb-manager-form-overlay');
 const memoryCard = (page, title) => page.locator('#bb_mgr_list .bb-mem-item').filter({ has: page.locator('strong', { hasText: title }) });
 const memoryState = (page, title) => page.evaluate(async title => (await store.getMemories('manager952')).find(memory => memory.title === title), title);
-const saveForm = async page => { await form(page).locator('.bb-form-save').click(); await form(page).waitFor({ state: 'detached' }); };
+const saveForm = async page => {
+    // Closing the dialog precedes the asynchronous refresh of the results list.
+    const oldCard = await memoryCard(page, '永恒誓约').evaluateAll(cards => cards.length)
+        ? await memoryCard(page, '永恒誓约').elementHandle() : null;
+    await form(page).locator('.bb-form-save').click();
+    await form(page).waitFor({ state: 'detached' });
+    if (oldCard) await page.waitForFunction(card => !card.isConnected, oldCard);
+    await memoryCard(page, '永恒誓约').waitFor();
+};
 let browser, activePage;
 try {
     browser = await chromium.launch({ headless: true, ...(process.env.BB_BROWSER_CHANNEL ? { channel: process.env.BB_BROWSER_CHANNEL } : {}) });

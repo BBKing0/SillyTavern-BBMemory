@@ -2,7 +2,7 @@ import { userStorageKey, initializeUserStorage, watchUserSession } from './user-
 import { openMemoryOrganization, configureMemoryOrganization } from './memory-organization.js';
 import { captureInjectionContext, initInjectionContextTracking } from './extraction-context.js';
 /**
- * index.js —— BB-Memory v9.6.2 主入口
+ * index.js —— BB-Memory v9.6.3 主入口
  *
  * 五柱架构编排器：NPC档案 / 物品栏 / 里程碑 / 记忆条目 / 实时记忆。
  * 负责初始化、拦截器、UI、斜杠命令。
@@ -31,7 +31,7 @@ import {
     mergeExpandedRelevantResults, simpleSearch,
     getNpcForInjection, getItemsForInjection, getMilestonesForInjection, getTimelineForInjection,
     getRealtimeForInjection,
-    getRetrieverPromptTemplates,
+    getRetrieverPromptTemplates, estimateTokens,
 } from './retriever.js';
 
 import { MEMORY_TYPES, TRUTH_STATUS, REALTIME_KINDS, REALTIME_SETTLE_STATES } from './memory-types.js';
@@ -118,8 +118,11 @@ function getRealtimeInjectionDepth(settings) {
 // ═══ 全局状态 ═══
 import {bridge,temporary,showTemporary,startTemporary,refreshTemporary} from './temporary.js';
 import {resetHits} from './hit-editor.js';
+import {worldSnapshot,initWorld,prepareWorld,openWorld,filterWorld,signalWorld} from './world.js';
+import {plainStory} from './world-model.js';
+globalThis.bbMemoryWorld=worldSnapshot;
 globalThis.bbMemoryTemporary=bridge;
-globalThis.bbResetHits=()=>{clearInjection();resetHits();};
+globalThis.bbResetHits=()=>{clearInjection();resetHits();document.querySelectorAll('dialog.bb-atlas').forEach(d=>d.close());};
 let lastRetrievalResult = null;
 let settingsPanelMounted = false;
 let lastObservedChatId = null;
@@ -131,11 +134,12 @@ let chatSwitchSuppressDeletesUntil = 0;
 let sidebarRefreshTimer = null;
 const handledChatSwitchPrompts = new Set();
 
-const SETTINGS_EXPORT_VERSION = '9.6.2';
+const SETTINGS_EXPORT_VERSION = '9.6.3';
 const SETTINGS_EXPORT_KEYS = [
     'enabled',
     'backupTimeoutSeconds','autoLockEdits','shortReplyChars','longEmptyChars','apiMonitor','apiGuard','guardAbsolute','guardBatch','guardRatio','guardMinimum','guardWindow','apiContextLimit',
     'extractionUpdateConfirm', 'extractionRecentMemoryCount', 'dailyMemoryScoreMultiplier', 'dailyMemoryFullSimilarity', 'eventTimeOrder', 'timelineSummaryScope', 'timelineSummaryTimelineId', 'timelineSummaryReminderExchanges',
+    'worldEnabled','worldMode','worldReport','worldProtection','worldReveal','worldChars','worldPace','clueNarrative',
     'injectionTemplate', 'memoryDisplay', 'tokenBudget', 'tokenBudgetMode', 'maxResults', 'minScoreThreshold', 'floorRecentWindow',
     'eternalInjectionMode', 'eternalUnmatchedMode', 'eternalMatchThreshold',
     'npcInjectionMax', 'itemInjectionMax', 'entityDetailInjectionMaxChars',
@@ -475,6 +479,10 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     const ctx = SillyTavern.getContext();
     const chatId = ctx.chatId || (ctx.chat?.[0]?.chatId) || null;
     if (!chatId) { clearInjection(); return chat; }
+    if(chat!==ctx.chat)chat.forEach((msg,i)=>{
+        if(!msg?.is_user&&typeof msg?.mes==='string'&&msg.mes.includes('[BB_WORLD]'))
+            chat[i]={...msg,mes:plainStory(msg.mes)};
+    });
     const injectionSettings = {
         ...settings,
         worldRealWorldRef: getCharacterWorldRealWorldRef(settings),
@@ -515,7 +523,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     }
 
     // 4. 加载数据
-    const [npc, items, milestones, memories, timeline, clueBoard, mapData, realtimeAll] = await Promise.all([
+    let [npc, items, milestones, memories, timeline, clueBoard, mapData, realtimeAll] = await Promise.all([
         getNpcProfiles(chatId), getItems(chatId), getMilestones(chatId), getMemories(chatId),
         getTimeline(chatId),
         getClueBoard(chatId),
@@ -523,6 +531,11 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
         settings.realtimeEnabled === false ? Promise.resolve([]) : getRealtimeMemories(chatId),  // v9.3.3 第五柱
     ]);
 
+    let world;
+    if(settings.worldEnabled){
+        const state=prepareWorld(chatId,mapData,npc,userMessage,settings);
+        npc=state.npcs;mapData=state.map;world=state.cue;
+    }
     const hasMapData = Object.values(mapData?.locations || {}).some(loc => loc && !loc.archived);
     const activeClueBoard = settings.clueBoardInjectionEnabled === false ? null : clueBoard;
     const hasClueData = Array.isArray(activeClueBoard?.nodes) && activeClueBoard.nodes.length > 0;
@@ -530,7 +543,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     const hasRealtimeData = Array.isArray(realtimeAll) && realtimeAll.length > 0;
     const hasData = npc.length + items.length + milestones.length + memories.length + timeline.length > 0
         || hasMapData || hasClueData || hasRealtimeData;
-    if (!hasData) { clearGenerationInjection(chat); return chat; }
+    if (!hasData&&!world) { clearGenerationInjection(chat); return chat; }
 
     try {
         await Promise.all([
@@ -592,7 +605,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     }
 
     // 9. 构建注入文本
-    const { text, realtimeText, tokenEstimate, stats, truncated, tokenBudget } = await buildMemoryInjectionPrompt({
+    let { text, realtimeText, tokenEstimate, stats, truncated, tokenBudget } = await buildMemoryInjectionPrompt({
         npcProfiles: npcForInjection,
         items: itemsForInjection,
         milestones: milestoneForInjection,
@@ -608,6 +621,20 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     });
     // 即使预算排除了所有内容，也保留本轮候选/实际注入统计，并在下面清空旧提示。
 
+    if(world){
+        text=[text,world.text].filter(Boolean).join('\n\n');
+        tokenEstimate+=estimateTokens(world.text);
+        for(const entry of world.entries){
+            const ids=entry.pillar==='npc'?stats.npcIds:stats.mapLocationIds;
+            if(!ids.includes(entry.id))ids.push(entry.id);
+            const prior=stats.fragments.find(f=>f.pillar===entry.pillar&&f.id===entry.id);
+            if(prior)prior.text+='\n'+entry.text;else stats.fragments.push(entry);
+        }
+        stats.mapCount=stats.mapLocationIds.length;
+        stats.mapInjected=stats.mapCount>0;
+        stats.npcCount=stats.npcIds.length;
+    }
+    const includedNpcs=world?npc.filter(n=>stats.npcIds.includes(String(n.id))):npcForInjection;
     // 8. 记录实际注入命中
     const injectedNpcIds = Array.isArray(stats.npcIds) ? new Set(stats.npcIds) : null;
     const injectedItemIds = Array.isArray(stats.itemIds) ? new Set(stats.itemIds) : null;
@@ -616,7 +643,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     const injectedMemoryIds = Array.isArray(stats.memoryIds) ? new Set(stats.memoryIds) : null;
     const injectedMemoryDetails = new Map((stats.memoryInjections || []).map(entry => [String(entry.id), entry]));
     const hitRecords = [];
-    for (const n of npcForInjection) if (!injectedNpcIds || injectedNpcIds.has(String(n.id))) hitRecords.push({ collection: 'npc', id: n.id });
+    for (const n of includedNpcs) if (!injectedNpcIds || injectedNpcIds.has(String(n.id))) hitRecords.push({ collection: 'npc', id: n.id });
     for (const i of itemsForInjection) if (!injectedItemIds || injectedItemIds.has(String(i.id))) hitRecords.push({ collection: 'item', id: i.id });
     for (const t of [...milestoneForInjection.foreshadow, ...milestoneForInjection.ongoing, ...milestoneForInjection.ended]) {
         if (!injectedMilestoneIds || injectedMilestoneIds.has(String(t.id))) hitRecords.push({ collection: 'milestone', id: t.id });
@@ -666,7 +693,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
 
     if (realtimeText.trim()) {
         const realtimeInjectionText = `<BBMemory>\n${realtimeText.trim()}\n</BBMemory>`;
-        // v9.6.2 默认 depth=1：上一条 AI → 实时细节 → 最新用户 → 预设尾部。
+        // v9.6.3 默认 depth=1：上一条 AI → 实时细节 → 最新用户 → 预设尾部。
         // 预设尾部由 ST 随后处理，不计入聊天深度；仅注册独立 system 注入。
         ctx.setExtensionPrompt(REALTIME_INJECTION_KEY, realtimeInjectionText, POSITION_IN_CHAT,
             getRealtimeInjectionDepth(injectionSettings), false, ROLE_SYSTEM);
@@ -688,7 +715,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
 
     // 11. 存储命中追踪
     const injectedMerged = injectedMemoryIds ? merged.filter(r => injectedMemoryIds.has(String(r.memory.id))) : merged;
-    const injectedNpcs = injectedNpcIds ? npcForInjection.filter(n => injectedNpcIds.has(String(n.id))) : npcForInjection;
+    const injectedNpcs = injectedNpcIds ? includedNpcs.filter(n => injectedNpcIds.has(String(n.id))) : npcForInjection;
     const injectedItems = injectedItemIds ? itemsForInjection.filter(i => injectedItemIds.has(String(i.id))) : itemsForInjection;
     const filterMilestoneHits = (entries) => injectedMilestoneIds ? entries.filter(t => injectedMilestoneIds.has(String(t.id))) : entries;
     const filterTimelineHits = (entries) => injectedTimelineIds ? entries.filter(t => injectedTimelineIds.has(String(t.id))) : entries;
@@ -2222,6 +2249,9 @@ function bindSidebarEvents() {
             const payload = JSON.parse(text);
             const patch = normalizeImportedSettingsPayload(payload);
             updateSettings(patch);
+            if(Object.keys(patch).some(k=>k==='enabled'||k.startsWith('world'))){
+                filterWorld();signalWorld();
+            }
             syncSettingsControls(getSettings());
             restoreApiSettings(getSettings());
             refreshProfileDropdown?.();
@@ -2571,6 +2601,7 @@ function bindSidebarEvents() {
         if (!chatId) { showToast('请先进入角色对话', 'warning'); return; }
         import('./clue-board.js').then(m => m.openClueBoard(chatId));
     });
+    document.querySelector('#bb_world_btn')?.addEventListener('click',()=>openWorld(getChatId()).catch(e=>showToast(e.message,'error')));
     document.querySelector('#bb_map_btn')?.addEventListener('click', () => {
         const chatId = getChatId();
         if (!chatId) { showToast('请先进入角色对话', 'warning'); return; }
@@ -4055,6 +4086,7 @@ function countDeleteResult(result) {
 async function onChatChanged() {
     chatSwitchSuppressDeletesUntil = Date.now() + 5000;
     clearPendingDeletionChecks('chat-switch');
+    document.querySelectorAll('dialog.bb-atlas').forEach(d=>d.close());
     resetHits();refreshTemporary();
     clearInjection();
     lastRetrievalResult = null;
@@ -4360,7 +4392,10 @@ function injectFloatingHub() {
             </div>
             <div class="bb-floating-menu-item bb-floating-menu-action" data-action="open_map">
                 <i class="fa-solid fa-map"></i>
-                <span>地图</span>
+                <span>逻辑地图</span>
+            </div>
+            <div class="bb-floating-menu-item bb-floating-menu-action" data-action="open_world">
+                <i class="fa-solid fa-compass"></i><span>世界探索</span>
             </div>
             <div class="bb-floating-menu-item bb-floating-menu-action" data-action="open_realtime">
                 <i class="fa-solid fa-bolt" style="color:#4db6ac;"></i>
@@ -4676,6 +4711,10 @@ async function handleFloatingMenuAction(action) {
             }
             break;
         }
+        case 'open_world': {
+            await openWorld(chatId).catch(e=>showToast(e.message,'error'));
+            break;
+        }
         case 'open_map': {
             if (chatId) {
                 import('./map-view.js').then(m => m.openMapView(chatId));
@@ -4753,7 +4792,7 @@ async function handleFloatingMenuAction(action) {
 async function init() {
     try { await initializeUserStorage(); watchUserSession(); }
     catch (error) { showToast(error.message, 'error'); _bbInitCalled = false; return; }
-    console.log('[BB-Memory] v9.6.2 初始化开始...');
+    console.log('[BB-Memory] v9.6.3 初始化开始...');
 
     // 确保默认设置
     getSettings();
@@ -4912,6 +4951,7 @@ async function init() {
         const chatChanged = eventTypes.CHAT_CHANGED;
         if (chatChanged && ev) ev.on(chatChanged, onChatChanged);
 
+        initWorld();
         const msgReceived = eventTypes.MESSAGE_RECEIVED;
         if (msgReceived && ev && !getSettings().autoGenEnabled) {
             ev.on(msgReceived, onNewMessage);
@@ -4950,7 +4990,7 @@ async function init() {
         refreshExtractionFloorStatus();
     }, 500);
 
-    console.log('[BB-Memory] v9.6.2 初始化完成');
+    console.log('[BB-Memory] v9.6.3 初始化完成');
 }
 
 // v6.1: MutationObserver 监听 .mes 删除事件 → 自动清理关联记忆

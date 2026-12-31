@@ -74,6 +74,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
     injectionTemplate: '<BBMemory>\n{{memories}}\n</BBMemory>',
     // 检索
+    worldEnabled:false,worldMode:'immersive',worldReport:'inline',worldProtection:'choice',worldReveal:'task',
+    worldChars:900,worldPace:4,clueNarrative:'fixed',
     temporarySlots:[],
     memoryDisplay:{mode:'auto',fallback:'skip',fields:[]},
     tokenBudget: 800,
@@ -1785,7 +1787,7 @@ export async function clearAllData(chatId,{localOnly=false}={}) {
     const ctx = getContext();
     if (!ctx.chatMetadata) ctx.chatMetadata = {};
     ctx.chatMetadata[BACKUP_METADATA_KEY] = JSON.stringify({
-        version: '9.6.2',
+        version: '9.6.3',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2167,7 +2169,7 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         realtime,
     };
     const backup = {
-        version: '9.6.2',
+        version: '9.6.3',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2368,7 +2370,7 @@ async function restoreClueBoardBackup(chatId, backupBoard, idMaps = {}) {
 
 async function restoreBackupPayload(chatId, backup) {
     if (!backup || typeof backup !== 'object') return { restored: 0, skipped: 0, merged: 0 };
-    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2'].includes(backup.version)&&backup.data){
+    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3'].includes(backup.version)&&backup.data){
         const {readLibrary,commitLibrary}=await import('./library-ops.js');
         const {previewArchive}=await import('./studio-import.js');
         const {watchSource}=await import('./extraction-safety.js');
@@ -2992,7 +2994,7 @@ export async function exportMemories(chatId) {
     await normalizeDataEmbeddingsToRefs(chatId, data);
     const vectorPack = await buildVectorPack(chatId, data);
     return JSON.stringify({
-        version: '9.6.2',
+        version: '9.6.3',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         origin:(await import('./library-ops.js')).librarySource(chatId),

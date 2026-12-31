@@ -334,7 +334,7 @@ function normalizeSlotData(raw) {
     };
     normalized._slotEmpty =
         normalized.npc.length + normalized.items.length + normalized.milestones.length + normalized.timeline.length + normalized.memories.length +
-        Object.keys(normalized.map.locations || {}).length + normalized.clueBoard.nodes.length + normalized.realtime.length === 0;
+        (Object.keys(normalized.map.locations || {}).length || (normalized.map.world?1:0)) + normalized.clueBoard.nodes.length + normalized.realtime.length === 0;
     return normalized;
 }
 
@@ -348,7 +348,7 @@ function totalCount(data) {
         + normalized.milestones.length
         + normalized.timeline.length
         + normalized.memories.length
-        + Object.keys(normalized.map.locations || {}).length
+        + (Object.keys(normalized.map.locations || {}).length || (normalized.map.world?1:0))
         + normalized.clueBoard.nodes.length
         + normalized.realtime.length;
 }
@@ -698,6 +698,7 @@ export async function loadFromSlot(charId, chatId, slotName, options = {}) {
         scheduleSlotReembed(chatId);
     }
 
+    if(typeof globalThis.dispatchEvent==='function')globalThis.dispatchEvent(new CustomEvent('bb-memory-world-change'));
     return { count: totalCount(data), data, pulledFromCloud, embeddingCount: countSlotEmbeddings(data) };
 }
 
@@ -830,7 +831,7 @@ export async function exportSlot(charId, slotName) {
     for(const k of missingGroups(raw))delete cleanData[k];
     const vectorPack = await buildVectorPack('', cleanData, { sourceSlot: slotName });
     const archive = {
-        version: '9.6.2',
+        version: '9.6.3',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         source: 'slot',
@@ -922,7 +923,7 @@ async function getSlotPillarCounts(charId, slotName) {
         milestones: normalized.milestones.length,
         timeline: normalized.timeline.length,
         mem: normalized.memories.length,
-        map: Object.keys(normalized.map.locations || {}).length,
+        map: (Object.keys(normalized.map.locations || {}).length || (normalized.map.world?1:0)),
         clues: normalized.clueBoard.nodes.length,
         realtime: normalized.realtime.length,
         embeddings: countSlotEmbeddings(normalized),
@@ -1067,7 +1068,7 @@ export async function pushSlotVectorsToCloud(charId, slotName) {
     await normalizeDataEmbeddingsToRefs('', normalized);
     const vectorPack = await buildVectorPack('', normalized, { sourceSlot: name });
     const payload = {
-        version: '9.6.2',
+        version: '9.6.3',
         schema: 'bb-memory-cloud-vector-slot-v1',
         charId,
         slotName: name,

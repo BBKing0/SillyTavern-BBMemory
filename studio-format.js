@@ -1,5 +1,6 @@
 import { groups, rowsOf, same, checkLocked, isProtected, referenceErrors } from './protection.js';
 
+import { validateWorld } from './world-model.js';
 // This pure module is also embedded verbatim in the standalone HTML.
 export const fullSchema='bb-memory-vector-ref-v1', partialSchema='bb-studio-partial-v1';
 export const projectSchema='bb-studio-project-v1', patchSchema='bb-studio-changes-v1';
@@ -17,6 +18,7 @@ export function validateGroup(k,v){
     if(!groups.includes(k))throw Error('未知集合 '+k);
     if(k==='map'?(!v?.locations||typeof v.locations!=='object'||Array.isArray(v.locations)):
         k==='clueBoard'?(!Array.isArray(v?.nodes)||!Array.isArray(v?.connections)):!Array.isArray(v))throw Error('集合结构异常 '+k);
+    if(k==='map'&&v.world!=null)validateWorld(v.world);
     const ids=new Set();
     for(const row of rowsOf(k,v)){
         if(!row?.id||typeof row.id!=='string'||unsafe(row.id)||ids.has(row.id)||k==='map'&&v.locations[row.id]!==row)

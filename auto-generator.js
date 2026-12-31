@@ -625,7 +625,7 @@ async function embedMemoryEntry(mem,batch) {
 
 // ═══ 调用分发 ═══
 
-async function callApi(prompt, options = {}) {
+export async function callApi(prompt, options = {}) {
     const settings = getSettings();
     if (settings.autoGenMode === 'custom' && settings.autoGenEndpoint) {
         return callCustomApi(prompt, options);
@@ -677,9 +677,10 @@ function extractConfiguredTagBlocks(text, tags) {
 }
 
 /** v9.3.3 导出供 realtime-memory.js 复用，保证两条提取路径的清洗规则一致。 */
+import {plainStory} from './world-model.js';
 export function cleanAiMessage(text) {
     if (!text) return '';
-    let cleaned = text;
+    let cleaned = plainStory(text);
     cleaned = cleaned.replace(/<think>[\s\S]*?<\/think>/gi, '');
     const selectedTags = normalizeExtractionMessageTags(getSettings().extractionMessageTags);
     if (selectedTags.length) {
@@ -2012,7 +2013,7 @@ export async function extractInitialDataFromContext(chatId, contextText, options
     const styleBias = getStyleBias();
     const calDesc = await getCalendarDescription(chatId);
     const prompt = buildInitializationPrompt(settings, styleBias, calDesc, [...selected])
-        .replace('{{CONTEXT_TEXT}}', contextText.trim());
+        .replace('{{CONTEXT_TEXT}}',()=>plainStory(contextText.trim()));
 
     if (onProgress) onProgress({ stage: 'ai', progress: '正在调用 AI 生成初始化草稿...' });
     const responseText = await callApi(prompt,{isMerged:true,kind:'初始化',detail:inputDetail(contextText)});
@@ -2145,7 +2146,7 @@ export async function extractFromContext(chatId, contextText, options = {}) {
     const extractionContext = await buildExtractionContext(chatId, { ...(sourceInfo || {}), sourceFloors, contextText });
     const payload=formatExtractionContext(extractionContext);
     const prompt = applyKnownEntityIndex(buildMergedPrompt(settings, styleBias, calDesc), '')
-        .replace('{{userMessage}}', contextText)
+        .replace('{{userMessage}}',()=>plainStory(contextText))
         .replace('{{aiMessage}}', '(见上下文)')
         + '\n\n' + fillPromptTemplate(getPromptTemplate(settings, 'extract.contextUpdates', DEFAULT_EXTRACTION_UPDATE_RULES), {
             EXTRACTION_CONTEXT: payload,

@@ -88,6 +88,9 @@ export function getUserLocalForage() {
                 if(group||Object.hasOwn(options,'expected')){
                     const before=await raw.getItem(target);
                     if(Object.hasOwn(options,'expected')&&!same(before,options.expected))throw Error('资料已变化，请重新打开后再操作');
+                    // Ordinary location layout / hit writes may have started before a world receipt.
+                    if(group==='map'&&before?.world&&value?.locations&&!Object.hasOwn(options,'expected')&&!options.explicitRestore)
+                        value={...value,world:before.world};
                     if(group&&!options.explicitRestore&&!options.manual)checkCollection(group,before,value);
                 }
                 checkOwner();

@@ -15,6 +15,10 @@ export function previewArchive(prev,file,mode){
         validateGroup(k,value);
         const before=rowsOf(k,prev[k]),old=new Map(before.map(r=>[r.id,r]));
         if(mode==='append'&&!prev[k]&&['map','clueBoard'].includes(k))next[k]={...value,...emptyGroup(k)};
+        if(k==='map'&&mode==='append'&&value.world&&!prev.map?.world){
+            (next.map??=emptyGroup(k)).world=value.world;
+            applied.push('map · 恢复世界状态');
+        }
         const target=next[k]??=emptyGroup(k);
         for(const row of rowsOf(k,value)){
             let existing=old.get(row.id);
