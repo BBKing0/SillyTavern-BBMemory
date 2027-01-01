@@ -287,6 +287,7 @@ function buildManagerHTML(npc, items, timeline, memories, mapLocations, chatId, 
                 <button class="menu_button" id="bb_mgr_export" title="导出记忆到JSON文件">
                     <i class="fa-solid fa-download"></i> 导出
                 </button>
+                <button class="menu_button" id="bb_mgr_stories">故事线与审核</button>
                 <button class="menu_button" id="bb_mgr_safety">人工核验</button>
                 <button class="menu_button" id="bb_mgr_import" title="从JSON文件导入">
                     <i class="fa-solid fa-upload"></i> 导入
@@ -826,6 +827,23 @@ function bindManagerEvents(overlay, chatId) {
     });
 
     // 导出
+    overlay.querySelector('#bb_mgr_stories')?.addEventListener('click',async()=>{
+        try{
+            showToast('正在读取故事线…','info');
+            const [{openStoryDesk},{readLibrary,commitLibrary,librarySource},{watchSource}]=await Promise.all([
+                import('./story-desk.js'),import('./library-ops.js'),import('./extraction-safety.js')]);
+            const verify=watchSource(chatId),data=await readLibrary(chatId);
+            verify();
+            openStoryDesk({data,origin:librarySource(chatId),settings:getSettings(),apply:async(next,label)=>{
+                verify();await commitLibrary(chatId,data,next,{verify});
+                showToast(label+' · 已保存，可在存储空间撤销','success');
+                try{
+                    await renderThreadPanel(overlay,chatId);
+                    await rerenderManagerList(overlay,chatId);
+                }catch{showToast('已保存，请重开管理器刷新列表','warning');}
+            }});
+        }catch(e){showToast('打开失败 '+e.message,'error');}
+    });
     overlay.querySelector('#bb_mgr_export')?.addEventListener('click', async () => {
         showToast('正在检查向量库并导出…','info');
         try{

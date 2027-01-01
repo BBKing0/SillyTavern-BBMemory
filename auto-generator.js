@@ -1,3 +1,4 @@
+import { story } from './story-rules.js';
 import { prepareInserts } from './library-ops.js';
 import { monitored } from './api-monitor.js';
 ﻿/**
@@ -270,6 +271,7 @@ function parseTimelineThreadResponse(responseText) {
             .filter(item => item && (item.n || item.name) && typeof (item.n || item.name) === 'string')
             .map(item => ({
                 name: String(item.n || item.name || '').trim(),
+                ...(item.existingId?{existingId:String(item.existingId)}:{}),
                 type: ['plot', 'emotional', 'side', 'world'].includes(item.tp || item.type) ? (item.tp || item.type) : 'plot',
                 status: ['ongoing', 'paused', 'ended', 'archived', 'resident'].includes(item.st || item.status) ? (item.st || item.status) : 'ongoing',
                 priority: ['high', 'medium', 'low'].includes(item.p || item.priority) ? (item.p || item.priority) : 'medium',
@@ -1641,7 +1643,7 @@ async function callMergedExtraction(chatId, userMessage, aiMessage, sourceInfo =
         .replace('{{aiMessage}}', cleanAiMessage(aiMessage) || '(无)')
         + '\n\n' + fillPromptTemplate(getPromptTemplate(settings, 'extract.contextUpdates', DEFAULT_EXTRACTION_UPDATE_RULES), {
             EXTRACTION_CONTEXT: payload,
-        })+'\nreadOnly 为人工保护。若有明确矛盾，仅用 rewrite 提出修改并在 reason 说明原文依据，不可解锁。';
+        })+'\nreadOnly 为人工保护。若有明确矛盾，仅用 rewrite 提出修改并在 reason 说明原文依据，不可解锁。'+(story.enabled(settings)?'\n已有故事线有新进展时，在 timeline 输出 n 原线名、existingId 当前上下文中的线 ID、entries 仅新增节点。人物换称呼仍用原 ID。不要另建人物或关系线，不确定归属则只记事实。':'');
     if(!prompt.includes(payload))extractionContext.entries={};
 
     verify();
@@ -1654,6 +1656,7 @@ async function callMergedExtraction(chatId, userMessage, aiMessage, sourceInfo =
     }
     options.verify?.();
     const results = checkedResult(responseText,userMessage.length+aiMessage.length,options.repair!=null);
+    story.continueLines(results,extractionContext,settings);
     results.extractionContext = extractionContext;
     return { isMetaDialogue: false, results };
 }
@@ -2135,7 +2138,7 @@ export async function extractFromContext(chatId, contextText, options = {}) {
         .replace('{{aiMessage}}', '(见上下文)')
         + '\n\n' + fillPromptTemplate(getPromptTemplate(settings, 'extract.contextUpdates', DEFAULT_EXTRACTION_UPDATE_RULES), {
             EXTRACTION_CONTEXT: payload,
-        })+'\nreadOnly 为人工保护。若有明确矛盾，仅用 rewrite 提出修改并在 reason 说明原文依据，不可解锁。';
+        })+'\nreadOnly 为人工保护。若有明确矛盾，仅用 rewrite 提出修改并在 reason 说明原文依据，不可解锁。'+(story.enabled(settings)?'\n已有故事线有新进展时，在 timeline 输出 n 原线名、existingId 当前上下文中的线 ID、entries 仅新增节点。人物换称呼仍用原 ID。不要另建人物或关系线，不确定归属则只记事实。':'');
     if(!prompt.includes(payload))extractionContext.entries={};
 
     try {
@@ -2150,6 +2153,7 @@ export async function extractFromContext(chatId, contextText, options = {}) {
             return results;
         }
         const parsed = checkedResult(responseText,contextText.length,options.repair!=null);
+        story.continueLines(parsed,extractionContext,settings);
         const updateResult = await processExtractionUpdates(chatId, parsed.ops, extractionContext);
         results.pendingUpdates = updateResult.pending;
         results.appliedUpdates = updateResult.applied;

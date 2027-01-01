@@ -149,7 +149,7 @@ export async function buildExtractionContext(chatId, options = {}) {
 
 const sendFields=new Set(('id name title text content event summary description status storyTime date time period type '+
     'truthStatus cognitiveType memoryTier tier keepPermanent aliases keywords tags relations relationships attitude relation target quantity timelineId parentThreadId '+
-    'entries refId toId reason label location hiddenNotes notes traits role').split(' '));
+    'entries refId toId reason label location hiddenNotes notes note traits role storyKind storyParticipants').split(' '));
 function publicValue(v){
     if(v?.allowInjection===false)return undefined;
     if(Array.isArray(v))return v.map(publicValue).filter(x=>x!==undefined);

@@ -41,6 +41,16 @@ export function renderHits(root,result){
     const verify=watchSource(result.chatId);
     const list=el(root,'div',null,'bb-hit-groups');
     el(list,'small','本轮已发送 '+result.fragments.length+' 项 · 记忆候选中未发送 '+result.memoryNotInjectedCount+' 条。仅表示插件提供了这些资料。点击查看原文。');
+    const report=result.stats?.story;
+    if(report&&report.mode!=='legacy'){
+        const details=el(list,'details');
+        el(details,'summary','故事线 · 实发 '+result.stats.timelineIds.length+' / '+report.indexed+' 候选 · 最低索引约 '+report.indexCost+' token');
+        el(details,'p','常驻条目约 '+report.residentTokens+' token（不含段落标题）');
+        if(report.ambiguous.length)el(details,'p','同名待确认 · '+report.ambiguous.join('、'));
+        if(report.omitted.length)el(details,'p','精简模式未选 · '+report.omitted.join('、'));
+        if(report.missing.length)el(details,'p','预算未发线 · '+report.missing.join('、'));
+        for(const x of result.stats.excluded||[])if(x.pillar==='timeline')el(details,'small',x.id+' · '+x.reason+' · 约 '+x.tokens+' token');
+    }
     const sections=new Map();
     for(const item of result.fragments){
         const pillar=item.pillar==='schedule'?'realtime':item.pillar;

@@ -53,6 +53,8 @@ export function referenceErrors(data) {
     for(const k of groups)for(const r of rowsOf(k,data[k])){
         for(const id of r.relatedMemoryIds||[])test(r,'memories',id);
         for(const id of r.relatedEventIds||[])test(r,'milestones',id);
+        for(const p of r.storyParticipants||[])if(p.type==='npc')test(r,'npc',p.id);
+        if(r.isTimelineSummary&&r.storySourceLine)test(r,'timeline',r.storySourceLine);
         test(r,'timeline',r.timelineId);test(r,'timeline',r.parentThreadId);
         for(const e of r.entries||[])test(r,'milestones',e.refId);
         if(k==='map'){

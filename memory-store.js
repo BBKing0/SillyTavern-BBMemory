@@ -1,3 +1,4 @@
+import { story } from './story-rules.js';
 import { isProtected } from './protection.js';
 import { getUserLocalForage, initializeUserStorage } from './user-storage.js';
 /**
@@ -239,6 +240,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
     healthCheckThreadStaleDays: 30,        // 时间线长期停滞判定天数
     healthCheckClueStaleDays: 14,          // 线索板多久未更新时提醒
     // 时间线总结
+    storyMode: 'legacy',
+    storyRelatedSummary: false,
+    storyDepth: 3,
+    storyMonths: '',
+    storyReviewThreshold: 0.68,
     timelineSummaryEnabled: true,
     maxActiveTimeline: 5,              // v9.2.0 活跃时间线最大注入数
     maxActiveThreads: 5,               // 兼容旧设置键
@@ -989,6 +995,8 @@ export async function upsertTimeline(chatId, threadData, stage) {
     if (threadData.id) {
         const existing = timeline.find(t => t.id === threadData.id);
         if (existing) {
+            story.validateLine({...existing,...threadData});
+            if((threadData.storyKind??existing.storyKind)==='world'&&timeline.some(t=>t!==existing&&t.storyKind==='world'&&!isArchived(t))&&!isArchived({...existing,...threadData}))throw Error('世界主线已存在');
             threadData = attachSourceRollback(existing, threadData);
             const { id: _id, createdAt: _ca, ...safe } = threadData;
             if (safe.lastSummarizedAt !== undefined) safe.lastSummarizedAt = normalizeTimelineSummaryTime(safe.lastSummarizedAt);
@@ -1006,6 +1014,8 @@ export async function upsertTimeline(chatId, threadData, stage) {
         status: threadData.status || 'ongoing',  // ongoing | paused | ended | archived | resident
         priority: threadData.priority || 'medium', // high | medium | low
         parentThreadId: threadData.parentThreadId || null,
+        ...(threadData.storyKind?{storyKind:threadData.storyKind,storyParticipants:structuredClone(threadData.storyParticipants||[]),
+            injectionPolicy:threadData.injectionPolicy||'summary'}:{}),
         summary: threadData.summary || '',        // v7.3.0 时间线一句话总结
         lastSummarizedAt: normalizeTimelineSummaryTime(threadData.lastSummarizedAt), // v9.5.1 用户采纳总结时记录
         tags: normalizeTags(threadData.tags || []), // v9.5.1 保留新建/合并时间线的已有标签
@@ -1020,6 +1030,8 @@ export async function upsertTimeline(chatId, threadData, stage) {
         sourceMessageHash: threadData.sourceMessageHash || '',
         sourceChatId: threadData.sourceChatId || '',
     };
+    story.validateLine(thread);
+    if(thread.storyKind==='world'&&!isArchived(thread)&&timeline.some(t=>t.storyKind==='world'&&!isArchived(t)))throw Error('世界主线已存在');
     timeline.push(thread);
     if(stage)return thread;
     await saveTimeline(chatId, timeline);
@@ -1787,7 +1799,7 @@ export async function clearAllData(chatId,{localOnly=false}={}) {
     const ctx = getContext();
     if (!ctx.chatMetadata) ctx.chatMetadata = {};
     ctx.chatMetadata[BACKUP_METADATA_KEY] = JSON.stringify({
-        version: '9.6.4',
+        version: '9.6.5',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2169,7 +2181,7 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         realtime,
     };
     const backup = {
-        version: '9.6.4',
+        version: '9.6.5',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2370,7 +2382,7 @@ async function restoreClueBoardBackup(chatId, backupBoard, idMaps = {}) {
 
 async function restoreBackupPayload(chatId, backup) {
     if (!backup || typeof backup !== 'object') return { restored: 0, skipped: 0, merged: 0 };
-    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4'].includes(backup.version)&&backup.data){
+    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5'].includes(backup.version)&&backup.data){
         const {readLibrary,commitLibrary}=await import('./library-ops.js');
         const {previewArchive}=await import('./studio-import.js');
         const {watchSource}=await import('./extraction-safety.js');
@@ -2994,7 +3006,7 @@ export async function exportMemories(chatId) {
     await normalizeDataEmbeddingsToRefs(chatId, data);
     const vectorPack = await buildVectorPack(chatId, data);
     return JSON.stringify({
-        version: '9.6.4',
+        version: '9.6.5',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         origin:(await import('./library-ops.js')).librarySource(chatId),

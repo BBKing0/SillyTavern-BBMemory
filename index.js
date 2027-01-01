@@ -3,7 +3,7 @@ import { userStorageKey, initializeUserStorage, watchUserSession } from './user-
 import { openMemoryOrganization, configureMemoryOrganization } from './memory-organization.js';
 import { captureInjectionContext, initInjectionContextTracking } from './extraction-context.js';
 /**
- * index.js —— BB-Memory v9.6.4 主入口
+ * index.js —— BB-Memory v9.6.5 主入口
  *
  * 五柱架构编排器：NPC档案 / 物品栏 / 里程碑 / 记忆条目 / 实时记忆。
  * 负责初始化、拦截器、UI、斜杠命令。
@@ -135,7 +135,7 @@ let chatSwitchSuppressDeletesUntil = 0;
 let sidebarRefreshTimer = null;
 const handledChatSwitchPrompts = new Set();
 
-const SETTINGS_EXPORT_VERSION = '9.6.4';
+const SETTINGS_EXPORT_VERSION = '9.6.5';
 const SETTINGS_EXPORT_KEYS = [
     'enabled',
     'backupTimeoutSeconds','autoLockEdits','shortReplyChars','longEmptyChars','apiMonitor','apiGuard','guardAbsolute','guardBatch','guardRatio','guardMinimum','guardWindow','apiContextLimit',
@@ -182,7 +182,7 @@ const SETTINGS_EXPORT_KEYS = [
     'realtimeTtlFloors', 'realtimeMaxEntries', 'realtimeSettledRetentionFloors',
     'realtimeSceneChangeSettle', 'realtimeInjectionDepth', 'realtimeInjectionMax', 'realtimeInjectionTokenCap',
     'realtimePromotionMode', 'realtimeSettleMode',
-    'timelineSummaryEnabled', 'maxActiveTimeline', 'autoBackupEnabled', 'chatMetadataBackupMaxKb', 'cloudVectorSlotMaxKb',
+    'storyMode', 'storyRelatedSummary', 'storyMonths', 'storyDepth', 'storyReviewThreshold', 'timelineSummaryEnabled', 'maxActiveTimeline', 'autoBackupEnabled', 'chatMetadataBackupMaxKb', 'cloudVectorSlotMaxKb',
     'apiProfiles', 'activeApiProfile', 'categories', 'enabledCategories',
     'debugLogging',
 ];
@@ -257,6 +257,11 @@ const SETTING_CONTROL_BINDINGS = {
     hitScoreDemoteThreshold: ['#bb_hit_score_demote_threshold', 'value'],
     entityTierPromoteThreshold: ['#bb_entity_tier_promote_threshold', 'value'],
     entityTierDemoteThreshold: ['#bb_entity_tier_demote_threshold', 'value'],
+    storyRelatedSummary: ['#bb_story_related_summary','checkbox'],
+    storyMode: ['#bb_story_mode', 'value'],
+    storyMonths: ['#bb_story_months', 'value'],
+    storyDepth: ['#bb_story_depth', 'value'],
+    storyReviewThreshold: ['#bb_story_review_threshold', 'value'],
     maxActiveTimeline: ['#bb_max_active_timeline', 'value'],
     chatMetadataBackupMaxKb: ['#bb_chat_metadata_backup_max_kb', 'value'],
     cloudVectorSlotMaxKb: ['#bb_cloud_vector_slot_max_kb', 'value'],
@@ -575,7 +580,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     const itemsForInjection = getItemsForInjection(items, userMessage, queryEmbedding);
     const milestoneForInjection = getMilestonesForInjection(milestones, userMessage, queryEmbedding);
     const timelineForInjection = settings.timelineSummaryEnabled
-        ? getTimelineForInjection(timeline, settings.maxActiveTimeline ?? settings.maxActiveThreads ?? 5)
+        ? getTimelineForInjection(timeline, settings.maxActiveTimeline ?? settings.maxActiveThreads ?? 5, {query:userMessage,npc,milestones,settings:injectionSettings})
         : { text: '', timeline: [], threads: [] };
     const residentMems = getResidentMemories(memories, injectionSettings);
     const residentIds = new Set(residentMems.map(m => m.id));
@@ -583,7 +588,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     const relevantResults = getRelevantMemories(memories.filter(m => !residentIds.has(m.id)), userMessage, {
         maxResults: isReroll ? (injectionSettings.maxResults ?? 10) + 3 : (injectionSettings.maxResults ?? 10),
         minScore: injectionSettings.minScoreThreshold ?? 0.05,
-        queryEmbedding,
+        queryEmbedding,npc,
         settings: injectionSettings,
     });
     const relevantWithResidents = mergeResidentMemoryResults(residentMems, relevantResults);
@@ -646,7 +651,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
     const hitRecords = [];
     for (const n of includedNpcs) if (!injectedNpcIds || injectedNpcIds.has(String(n.id))) hitRecords.push({ collection: 'npc', id: n.id });
     for (const i of itemsForInjection) if (!injectedItemIds || injectedItemIds.has(String(i.id))) hitRecords.push({ collection: 'item', id: i.id });
-    for (const t of [...milestoneForInjection.foreshadow, ...milestoneForInjection.ongoing, ...milestoneForInjection.ended]) {
+    for (const t of milestones) {
         if (!injectedMilestoneIds || injectedMilestoneIds.has(String(t.id))) hitRecords.push({ collection: 'milestone', id: t.id });
     }
     for (const r of merged) {
@@ -726,7 +731,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
             npc: injectedNpcs,
             item: injectedItems,
             mem: injectedMerged.map(r => r.memory),
-            milestone: filterMilestoneHits([...milestoneForInjection.foreshadow, ...milestoneForInjection.ongoing, ...milestoneForInjection.ended]),
+            milestone: filterMilestoneHits(milestones),
             timeline: filterTimelineHits(timelineForInjection.timeline || timelineForInjection.threads || []),
             location: (stats.mapLocationIds || []).map(id => mapData?.locations?.[id]).filter(Boolean),
         }, { generationType: type });
@@ -2319,6 +2324,11 @@ function bindSidebarEvents() {
     bindInput('#bb_hit_score_demote_threshold', 'hitScoreDemoteThreshold', 'number');
     bindInput('#bb_entity_tier_promote_threshold', 'entityTierPromoteThreshold', 'number');
     bindInput('#bb_entity_tier_demote_threshold', 'entityTierDemoteThreshold', 'number');
+    bindCheckbox('#bb_story_related_summary','storyRelatedSummary');
+    bindSelect('#bb_story_mode','storyMode');
+    bindInput('#bb_story_months','storyMonths','text');
+    bindInput('#bb_story_depth','storyDepth','number');
+    bindInput('#bb_story_review_threshold','storyReviewThreshold','number');
     bindInput('#bb_max_active_timeline', 'maxActiveTimeline', 'number');
     bindInput('#bb_chat_metadata_backup_max_kb', 'chatMetadataBackupMaxKb', 'number');
     bindInput('#bb_cloud_vector_slot_max_kb', 'cloudVectorSlotMaxKb', 'number');
@@ -4821,7 +4831,7 @@ async function handleFloatingMenuAction(action) {
 async function init() {
     try { await initializeUserStorage(); watchUserSession(); }
     catch (error) { showToast(error.message, 'error'); _bbInitCalled = false; return; }
-    console.log('[BB-Memory] v9.6.4 初始化开始...');
+    console.log('[BB-Memory] v9.6.5 初始化开始...');
 
     // 确保默认设置
     getSettings();
@@ -5019,7 +5029,7 @@ async function init() {
         refreshExtractionFloorStatus();
     }, 500);
 
-    console.log('[BB-Memory] v9.6.4 初始化完成');
+    console.log('[BB-Memory] v9.6.5 初始化完成');
 }
 
 // v6.1: MutationObserver 监听 .mes 删除事件 → 自动清理关联记忆

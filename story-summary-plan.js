@@ -12,7 +12,7 @@ export function parseSummaryJson(response) {
 const clean = (entry, fields) => Object.fromEntries(fields.filter(k => entry[k] !== undefined).map(k => [k, entry[k]]));
 export function summarySources(timeline, milestones) {
     return {
-        timeline: timeline.map(t => ({ ...clean(t, ['id','name','summary','type','status','priority']), entries: (t.entries || []).map((e, sourceIndex) => ({ ...clean(e, ['period','event','title','summary','note','status','refId']), sourceIndex })) })),
+        timeline: timeline.map(t => ({ ...clean(t, ['id','name','summary','type','status','priority']), entries: (t.entries || []).map((e, sourceIndex) => ({ ...clean(e, ['period','event','title','summary','note','verbatim','status','refId']), sourceIndex })) })),
         milestones: milestones.map(m => clean(m, ['id','timelineId','storyTime','event','summary','impact','participants','location','status'])),
     };
 }
@@ -107,7 +107,8 @@ export async function generateSummaryBatches(timeline, milestones, settings, opt
     const jobs = groups.flatMap(group => {
         const ts = timeline.filter(t => group.timelineIds.includes(t.id));
         const ms = milestones.filter(m => group.milestoneIds.includes(m.id));
-        const context = source => relatedContext(source, ts, ms);
+        const context = source => relatedContext(source, ts, [...new Map([...ms,...(options.readOnlyMilestones||milestones)
+            .filter(m=>source.timeline.some(l=>l.entries?.some(e=>e.refId===m.id)))].map(m=>[m.id,m])).values()]);
         return pack(unitsOf(ts, ms), limit, context).map(units => ({ key:group.key, name:group.name, units, context }));
     });
     const results = [], failures = []; let done = 0;

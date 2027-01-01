@@ -1,3 +1,4 @@
+import { story } from './story-rules.js';
 import { displayText,traceFragments } from './injection-display.js';
 import { planSettlement } from './realtime-lifecycle.js';
 /**
@@ -565,8 +566,10 @@ export function getRelevantMemories(memories, queryText, options = {}) {
         }
     } catch { /* Fuse 不可用 */ }
 
+    const ranks=story.enabled(settings)?story.ranks(candidates,queryText,options.npc||[],settings):null;
     const scored = [];
     for (const memory of candidates) {
+        if(ranks&&!story.visible(memory,settings))continue;
         const eternalInjection = getEternalMemoryInjection(memory, queryText, queryEmbedding, settings);
         if (eternalInjection && !eternalInjection.level) continue;
         const queryMatched = eternalInjection ? eternalInjection.matched : memoryMatchesQueryEntities(memory, queryText);
@@ -575,6 +578,12 @@ export function getRelevantMemories(memories, queryText, options = {}) {
         let finalScore = Math.min(1.0, total + fuseBoost);
         finalScore = Math.min(1.0, finalScore * tierScoreMultiplier(memory, queryMatched));
 
+        const evidence=ranks?.get(memory.id);
+        if(evidence){
+            finalScore=Math.min(1,Math.max(0,finalScore+evidence.bonus));
+            breakdown.story=evidence.bonus;
+            breakdown.storyReason=evidence.reason;
+        }
         if (eternalInjection || finalScore >= minScore) {
             scored.push({
                 memory,
@@ -639,12 +648,15 @@ function matchesActiveCategory(entry, settings = getSettings()) {
  * NPC 档案：core+important 全注入，minor 按命中
  */
 export function getNpcForInjection(npcProfiles, queryText, queryEmbedding = null) {
+    const settings=getSettings(),ids=story.enabled(settings)?story.identities(npcProfiles,queryText,settings):null;
     const candidates = [];
     for (const npc of npcProfiles) {
+        if(ids&&!story.visible(npc,settings))continue;
+        if(ids?.ambiguous.has(npc.id)){candidates.push(cloneForInjection(npc,'index','ambiguous'));continue;}
         if (isArchived(npc) || !matchesActiveCategory(npc)) continue;
         const resident = isResidentEntry(npc);
         const alwaysIndex = npc.npcTier === 'core' || npc.npcTier === 'important';
-        const hit = entryTextMatches(npc, queryText, ['name', 'role', 'personality', 'appearance', 'status', 'location'], queryEmbedding);
+        const hit = ids?.hits.has(npc.id)||entryTextMatches(npc, queryText, ['name', 'role', 'personality', 'appearance', 'status', 'location'], queryEmbedding);
         // 详细介绍严格按命中展开；核心/重要/常驻人物在未命中时也只给固定的一行索引。
         if (hit) candidates.push(cloneForInjection(npc, 'full', 'hit'));
         else if (resident || alwaysIndex) candidates.push(cloneForInjection(npc, 'index', resident ? 'resident_index' : 'always_index'));
@@ -760,7 +772,16 @@ export function getMilestonesForInjection(milestones, queryText = '', queryEmbed
  * @param {number} maxActive - 最大活跃时间线数
  * @returns {object} { text: string, timeline: Array, threads: Array }
  */
-export function getTimelineForInjection(timeline, maxActive = 5) {
+export function getTimelineForInjection(timeline, maxActive = 5, context={}) {
+    const settings=context.settings||getSettings();
+    if(story.enabled(settings)){
+        const plan=story.timeline(timeline||[],maxActive,{...context,settings,
+            header:getInjectionHeader(settings,'timeline')||DEFAULT_INJECTION_SECTION_HEADERS.timeline});
+        const resident=new Set((context.milestones||[]).filter(isResidentMilestone).map(m=>m.id));
+        for(const b of plan.blocks)if(b.refId&&resident.has(b.refId)){b.resident=true;b.priority=0;}
+        return plan;
+    }
+    timeline=timeline?.filter(t=>t.injectionPolicy!=='off'&&t.allowInjection!==false);
     if (!timeline || !timeline.length) return { text: '', timeline: [], threads: [] };
 
     // 常驻时间线全部注入；其他时间线按上限注入，避免叙事地图过长。
@@ -789,7 +810,9 @@ export function getTimelineForInjection(timeline, maxActive = 5) {
         const blockLines = [`-${line.name}${summarySuffix}`];
         for (const entry of (line.entries || [])) {
             const period = entry.period || entry.storyTime || entry.time || '';
-            const event = entry.event || entry.title || entry.summary || entry.note || '';
+            const fact=entry.refId&&context.milestones?.find(m=>m.id===entry.refId);
+            if(fact&&!story.visible(fact,settings))continue;
+            const event = entry.event || entry.title || entry.summary || [fact?.event,entry.note].filter(Boolean).join(' · ');
             blockLines.push(`  ${period || '时间未明'}：${event}`);
         }
         lines.push(...blockLines);
@@ -1458,6 +1481,8 @@ function buildInjectionStats(selectedItems) {
     };
 
     for (const item of selectedItems) {
+        if(item.collection==='timeline')for(const ref of item.refs||[])if(ref.pillar==='milestone')
+            addUnique('milestone',ref.id,'milestoneIds','milestoneCount');
         if (item.flagKey) stats[item.flagKey] = true;
         if (item.collection === 'npc') addUnique('npc', item.id, 'npcIds', 'npcCount');
         else if (item.collection === 'item') addUnique('item', item.id, 'itemIds', 'itemCount');
@@ -1501,8 +1526,9 @@ export async function buildMemoryInjectionPrompt({ npcProfiles, items, milestone
         budgetSections.push(makeBudgetSection('timeline', header, timelineBlocks.map((block, index) => {
             const line = block.timeline || block.thread || timelineSummary?.timeline?.[index] || timelineSummary?.threads?.[index] || null;
             return makeBudgetItem(block.text, {
-                resident: isResidentEntry(line),
-                priority: priorityForThread(line),
+                resident: block.resident||isResidentEntry(line),
+                priority: block.priority??priorityForThread(line),
+                ...(block.refId?{refs:[{pillar:'timeline',id:line.id},{pillar:'milestone',id:block.refId}]}:{}),
                 collection: 'timeline',
                 id: line?.id || line?.name || `timeline_${index}`,
             });
@@ -1540,6 +1566,7 @@ export async function buildMemoryInjectionPrompt({ npcProfiles, items, milestone
         const { ongoing = [], ended = [], foreshadow = [] } = milestoneGroup;
         const threadIndex = buildThreadTimelineIndex(timelineSummary?.timeline || timelineSummary?.threads || []);
         const allTimeline = [...foreshadow, ...ongoing, ...ended].filter(t =>
+            timelineSummary?.shared ? story.visible(t,activeSettings)&&!timelineSummary.shared.includes(t.id) :
             isResidentMilestone(t) || isForeshadowTimeline(t) || !isTimelineCoveredByThread(t, threadIndex)
         );
         if (allTimeline.length) {
@@ -1666,6 +1693,12 @@ export async function buildMemoryInjectionPrompt({ npcProfiles, items, milestone
     const text = allocation.renderedSections.join('\n\n');
     const stats = buildInjectionStats(allocation.selectedItems);
     stats.excluded=allocation.excluded;
+    const missingLines=(timelineSummary?.timeline||[]).filter(l=>!stats.timelineIds.includes(l.id));
+    stats.story={mode:activeSettings.storyMode||'legacy',missing:missingLines.map(l=>l.name||l.id),
+        indexCost:timelineSummary?.shared&&timelineBlocks.length?budgetSections[0].headerTokens+
+            timelineBlocks.filter(b=>b.priority<=-3).reduce((n,b)=>n+estimateTokens(b.text),0):0,
+        omitted:timelineSummary?.omitted||[],ambiguous:timelineSummary?.ambiguous||[],
+        indexed:timelineSummary?.timeline?.length||0,residentTokens:allocation.selectedItems.filter(i=>i.resident).reduce((n,i)=>n+i.tokens,0)};
     stats.fragments=traceFragments(allocation.selectedItems,realtime.lines);
     const titles=rows=>Object.fromEntries((rows||[]).map(r=>[r.id,r.name||r.label||r.title||r.note||r.text||r.type]));
     stats.titles={realtime:titles(realtimeEntries),map:titles(Object.values(mapData?.locations||{})),clue:titles(clueBoard?.nodes),connection:titles(clueBoard?.connections)};

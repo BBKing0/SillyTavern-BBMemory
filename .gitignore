@@ -4,3 +4,4 @@ Thumbs.db
 *.log
 dev-notes/
 ST-API-REFERENCE.md
+tests/

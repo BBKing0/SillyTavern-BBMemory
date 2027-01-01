@@ -1,3 +1,4 @@
+import { story } from './story-rules.js';
 import { isProtected } from './protection.js';
 import { getUserLocalForage } from './user-storage.js';
 /**
@@ -167,6 +168,8 @@ function makeNode(entry, index, pillar) {
  */
 export function curationPairSimilarity(left, right, pillar) {
     const normalizedPillar = normalizeCurationPillar(pillar);
+    if(left.entry&&right.entry&&(story.reviewed(left.entry,right.entry)||story.reviewed(right.entry,left.entry)))
+        return {score:0,vector:0,text:0,name:0,basis:'reviewed'};
     const vector = cosineSimilarity(left.vector, right.vector);
     const text = diceFromBigrams(left.bigrams, right.bigrams);
     const name = NAME_AWARE_PILLARS.has(normalizedPillar)
@@ -1430,6 +1433,31 @@ async function applySingleOp(chatId, op) {
     if (pillar === 'milestone' && op.result?.timelineId) {
         if (!(await getTimeline(chatId)).some(entry => entry.id === op.result.timelineId && !entry.archived && entry.status !== 'archived')) {
             throw new Error('里程碑标签引用的时间线已不存在，请重新选择');
+        }
+    }
+    if(['merge','delete'].includes(op.op)&&['milestone','npc'].includes(pillar)){
+        const removed=new Set(op.op==='merge'?op.removeIds:op.ids);
+        for(const t of await getTimeline(chatId)){
+            if(pillar==='npc'&&t.storyParticipants?.some(p=>p.type==='npc'&&removed.has(p.id))||
+                pillar==='milestone'&&t.entries?.some(e=>removed.has(e.refId)))throw Error('「'+t.name+'」仍引用目标，请先在 Studio 核验并重映射引用');
+        }
+        if(pillar==='milestone'&&(await getMemories(chatId)).some(r=>r.relatedEventIds?.some(id=>removed.has(id))))throw Error('总结或记忆仍关联该里程碑，请先重映射引用');
+    }
+    if(['mem','timeline'].includes(pillar)&&op.op!=='keep'){
+        const sources=(await crud.get(chatId)).filter(r=>op.ids.includes(r.id));
+        if(pillar==='timeline'){
+            if(op.op==='merge'&&sources.some(r=>r.storyKind)&&new Set(sources.map(r=>JSON.stringify([r.storyKind,r.storyParticipants,r.injectionPolicy]))).size>1)
+                throw Error('不同故事线身份或注入策略不可合并');
+            if(op.result?.entries)for(const row of sources)for(const e of row.entries||[]){
+                if((e.refId||e.note||e.verbatim)&&!op.result.entries.some(n=>(!e.refId||n.refId===e.refId)&&
+                   (!e.note||String(n.note||'').includes(e.note))&&(!e.verbatim||String(n.verbatim||'').includes(e.verbatim))))
+                    throw Error('整理将丢失共享引用、影响或原话');
+            }
+        }else{
+            if(op.op==='merge')for(const a of sources)for(const b of sources)if(a!==b&&(story.reviewed(a,b)||story.classify(a,b)!=='重复'))
+                throw Error('存在多视角、状态演变、原话差异或已确认保留的记录，请分开保留');
+            for(const r of sources)if(r.verbatim&&['merge','rewrite'].includes(op.op)&&op.result?.verbatim!==undefined&&op.result.verbatim!==r.verbatim)
+                throw Error('原话发生变化，请在原条目中人工核验');
         }
     }
     if(['merge','delete','split'].includes(op.op) && (await crud.get(chatId)).some(e=>op.ids.includes(e.id)&&isProtected(e)))throw Error('含人工锁定内容，禁止合并、删除或拆分');

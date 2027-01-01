@@ -1,7 +1,7 @@
 <div class="bb-memory-settings" id="bb_memory_root">
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>BB-Memory v9.6.4</b>
+            <b>BB-Memory v9.6.5</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
@@ -352,6 +352,19 @@
                     </label>
 
                     <div class="bb-mem-sidebar-section">
+                        <label for="bb_story_mode">故事线召回</label>
+                        <select id="bb_story_mode" class="bb-input">
+                            <option value="legacy">原配置</option><option value="global">全局剧情 · 各线保留索引</option><option value="focused">精简召回 · 优先相关分线</option>
+                        </select>
+                        <small class="bb-mem-hint">新策略启用别名与故事时间排序。全局剧情优先安排线名，预算不足仍会裁剪。人物线和共享事件在管理器「故事线与审核」中设置。</small>
+                        <label for="bb_story_depth">命中分线展开节点数</label>
+                        <input id="bb_story_depth" type="number" class="bb-input" min="1" max="30" value="3">
+                        <label for="bb_story_months">自定义月名顺序（逗号分隔）</label>
+                        <input id="bb_story_months" class="bb-input" maxlength="128" placeholder="萌芽月,雨月,潮月,霜月">
+                        <label class="checkbox_label"><input type="checkbox" id="bb_story_related_summary"> 联合总结时附带所选线引用的范围外里程碑</label>
+                        <small class="bb-mem-hint">默认关闭。开启后，相关事件会一同发送给总结模型，仅作为背景，不授权修改。</small>
+                        <label for="bb_story_review_threshold">故事线审核 · 文本相似度下限</label>
+                        <input id="bb_story_review_threshold" type="number" class="bb-input" min="0" max="1" step="0.01" value="0.68">
                         <label for="bb_max_active_timeline">最大活跃时间线数</label>
                         <small class="bb-mem-hint">活跃时间线超过此数时自动限制注入（默认5）</small>
                         <input id="bb_max_active_timeline" type="number" class="bb-input" min="2" max="15" value="5" />

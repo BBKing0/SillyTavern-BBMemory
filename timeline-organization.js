@@ -9,7 +9,7 @@ const active = entry => !entry.archived && entry.status !== 'archived' && entry.
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const text = value => typeof value === 'string' ? value.trim() : '';
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object || {}, key);
-const timelineFields = ['name','type','status','priority','summary','entries','tags','parentThreadId','archived','memoryTier'];
+const timelineFields = ['storyKind','storyParticipants','injectionPolicy','name','type','status','priority','summary','entries','tags','parentThreadId','archived','memoryTier'];
 const milestoneFields = ['timelineId','storyTime','event','summary','participants','location','status','impact','tags','subEntries','relatedEventIds','archived','memoryTier'];
 const sourceSnapshot = (entry, fields) => ({ id:entry.id, ...Object.fromEntries(fields.filter(key => own(entry,key)).map(key => [key,clone(entry[key])])) });
 const timelineSnapshot = entry => sourceSnapshot(entry,timelineFields);

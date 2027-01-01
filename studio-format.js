@@ -1,3 +1,4 @@
+import { story } from './story-rules.js';
 import { buildEmbeddingText } from './vector-rules.js';
 import { groups, rowsOf, same, contentKeys, checkLocked, isProtected, referenceErrors } from './protection.js';
 
@@ -200,6 +201,9 @@ function assertToggle(before,after){
     if(!same(expected,after))throw Error('仅允许整条锁定或解锁，保留原有字段和节点保护');
 }
 export function validateLinks(data){
+    const lines=data.timeline||[];
+    if(lines.filter(l=>l.storyKind==='world'&&!l.archived&&l.status!=='archived').length>1)throw Error('同一存档只能有一条启用的世界主线');
+    for(const l of lines)if(l.storyKind)story.validateLine(l);
     for(const [k,parent] of [['timeline','parentThreadId'],['map','parentId']]){
         const parents=new Map(rowsOf(k,data[k]).map(r=>[r.id,r[parent]])),done=new Set();
         for(const start of parents.keys()){

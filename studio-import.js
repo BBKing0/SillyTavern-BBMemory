@@ -1,5 +1,5 @@
 import { inspectVector, vectorReference, buildEmbeddingText } from './vector-rules.js';
-import { fullSchema, partialSchema, patchSchema, structureSchema, previewStructured, parseFile, previewChanges, validateGroup } from './studio-format.js';
+import { fullSchema, partialSchema, patchSchema, structureSchema, previewStructured, parseFile, previewChanges, validateLinks, validateGroup } from './studio-format.js';
 import { groups, rowsOf, same, checkCollection, referenceErrors } from './protection.js';
 import { readLibrary, commitLibrary, librarySource, emptyGroup } from './library-ops.js';
 import { watchSource } from './extraction-safety.js';
@@ -54,6 +54,7 @@ export function previewArchive(prev,file,mode){
     }
     const oldErrors=new Set(referenceErrors(prev));
     conflicts.push(...referenceErrors(next).filter(x=>!oldErrors.has(x)).map(x=>'缺失引用 '+x));
+    if(next.timeline?.some(t=>t.storyKind))validateLinks(next);
     return {next,applied,conflicts,skipped};
 }
 

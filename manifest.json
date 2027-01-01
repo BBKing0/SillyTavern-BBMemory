@@ -4,9 +4,9 @@
     "js": "index.js",
     "css": "style.css",
     "author": "BB-Memory Dev",
-    "version": "9.6.4",
+    "version": "9.6.5",
     "homePage": "https://github.com/BBKing0/SillyTavern-BBMemory",
     "auto_update": true,
     "generate_interceptor": "bbMemoryInterceptor",
-    "description": "BB-Memory 9.6.4 · Studio retrieval parity, vector checks and reviewed imports"
+    "description": "BB-Memory 9.6.5 · Shared story events, character lines and context-aware recall"
 }

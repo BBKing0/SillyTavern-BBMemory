@@ -10,7 +10,7 @@ export const SUMMARY_SCOPES = Object.freeze({
     all_threads:'所有时间线', all_with_milestones:'所有时间线 + 所有里程碑',
 });
 export const SUMMARY_TIME_RULE = '保留能定位事件的年、月、日，删除无必要的小时、分钟、秒。例如“123年1月1日10点”简化为“123年1月1日”，不能把日期一起删掉。连续几天做同一件事可概括为“123年1月1日-5日”；跨月、跨年时完整写出起止日期。保留关键事件、因果、先后顺序与结果，不推测不存在的日期；未知日期可留空。';
-const active = e => !e.archived && e.status !== 'archived' && e.memoryTier !== 'archived';
+const active = e => e.allowInjection!==false&&e.injectionDisplay?.mode!=='off'&&!e.archived && e.status !== 'archived' && e.memoryTier !== 'archived';
 const alive = (chatId, signal) => {
     userStorageKey('summary');
     if (signal?.aborted || String(SillyTavern.getContext().chatId) !== String(chatId)) throw new Error('任务已停止或聊天已切换，未继续总结');
@@ -90,6 +90,7 @@ async function buildJointSummary(chatId, options) {
     if (target === 'milestone' && !milestones.length) throw new Error('所选范围没有可总结的里程碑');
     const writable = (pillar, id) => (target === 'both' || target === pillar) && allowed[pillar].includes(id);
     const batch = await generateSummaryBatches(timeline, milestones, settings, {
+        readOnlyMilestones:settings.storyRelatedSummary?allMilestones.filter(active):milestones,
         alive:() => alive(chatId, options.signal), onProgress:options.onProgress, writable, scope, allowNewTimeline:allowed.allowNewTimeline,
         parse:(draft, ts, ms) => parseJointSummaryDraft(draft, ts, ms, ts, target, allowed.allowNewTimeline),
         prompt:(ts, ms, name, readOnlyContext) => {
@@ -103,7 +104,7 @@ async function buildJointSummary(chatId, options) {
 ${JSON.stringify(source)}
 ## 本次执行约束（覆盖模板中的数量与格式限制）
 资料范围：${SUMMARY_SCOPES[scope]}。允许修改：${SUMMARY_TARGETS[target]}。本次只处理当前一条线，不得重分故事线、改变里程碑 timelineId 标签、引入其他线或其他片段的事件。没有对应标签的里程碑属于“其他 / 无标签”，不得自行猜测归属。
-依据实际情节决定事件数量，不设目标数量。保留关键事件、因果、顺序和结果，合并同一阶段的冗余描写，不强行合并不同阶段。
+带有不同 refId 的事件分开输出，原话和各线影响由程序保留。依据实际情节决定事件数量，不设目标数量。保留关键事件、因果、顺序和结果，合并同一阶段的冗余描写，不强行合并不同阶段。
 关联原文（只读脉络，不得输出这些条目的修改，也不得把其事件加入本片段的覆盖范围）：${JSON.stringify(readOnlyContext)}
 ${SUMMARY_TIME_RULE}
 可更新的时间线 ID：${JSON.stringify(ts.filter(t => writable('timeline',t.id)).map(t => t.id))}。
@@ -179,7 +180,13 @@ async function parseJointSummaryDraft(draft, timeline, milestones, selected, tar
             const ref = !original ? (milestones.find(m => m.id === e.refId) || (!e.refId && milestones.length === 1 ? milestones[0] : null)) : null;
             if (!original && !ref) throw new Error('新时间线事件须引用有效的里程碑 ID');
             const refs = [...new Set(sources.map(s => s.refId).filter(Boolean))];
-            return { period: coarseStoryDate(e.period) || sourcePeriod(sources) || coarseStoryDate(ref?.storyTime), event: String(e.event || '').trim(),
+            if(refs.length>1)throw Error('不可压成单一事件，含不同的共享里程碑');
+            const retained={};
+            for(const key of ['verbatim','note']){
+                const values=[...new Set(sources.map(n=>n[key]).filter(Boolean))];
+                if(values.length)retained[key]=values.join('\n');
+            }
+            return { ...retained,period: coarseStoryDate(e.period) || sourcePeriod(sources) || coarseStoryDate(ref?.storyTime), event: String(e.event || '').trim(),
                 status: sources.at(-1)?.status || (ref?.status === 'ended' ? 'ended' : 'ongoing'),
                 ...(refs.length === 1 ? { refId: refs[0] } : ref ? { refId: ref.id } : {}),
             };
