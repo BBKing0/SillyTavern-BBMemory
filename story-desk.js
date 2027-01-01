@@ -1,3 +1,4 @@
+import {storyPolicy} from './story-policy.js';
 import { story } from './story-rules.js';
 import { checkLocked, isProtected, referenceErrors } from './protection.js';
 import { validateLinks } from './studio-format.js';
@@ -44,7 +45,8 @@ export function openStoryDesk({data,settings,origin,apply}){
         return input;
     };
     const createId=()=>'studio_'+Date.now()+'_'+Math.random().toString(36).slice(2);
-    const lines=data.timeline||[],people=data.npc||[],memories=data.memories||[];
+    const safe=storyPolicy.scope(data,settings,'',true).data;
+    const lines=safe.timeline||[],people=safe.npc||[],memories=safe.memories||[];
     const enabled=r=>story.visible(r,settings);
     const options=lines.filter(enabled).map(r=>[r.id,r.name+' · '+r.id]);
     const stamp=()=>({id:createId(),createdAt:Date.now(),source:'manual'});
@@ -80,7 +82,7 @@ export function openStoryDesk({data,settings,origin,apply}){
             const search=field(form,'选择旧事 · 里程碑按故事时间排序','search');
             search.placeholder='搜索时间、人物、事件或 ID';
             const list=el(form,'div',null,'scroll'),selected=new Map();
-            for(const m of story.chronological((data.milestones||[]).filter(enabled),settings)){
+            for(const m of story.chronological((safe.milestones||[]).filter(enabled),settings)){
                 const item=el(list,'div'),label=el(item,'label'),check=el(label,'input');
                 check.type='checkbox';check.value=m.id;
                 const old=prior?.entries?.find(e=>e.refId===m.id);
@@ -153,7 +155,7 @@ export function openStoryDesk({data,settings,origin,apply}){
         reset();
         button(view,'生成分层预览',()=>{
             reset();
-            const rows=story.material(data,line.value,settings).filter(r=>!topic.value||[r.subject,r.target,r.event,r.line,r.verbatim,r.participants,r.storyTime,r.period].join(' ').includes(topic.value));
+            const rows=story.material(safe,line.value,settings).filter(r=>!topic.value||[r.subject,r.target,r.event,r.line,r.verbatim,r.participants,r.storyTime,r.period].join(' ').includes(topic.value));
             if(!rows.length)throw Error('没有可用来源');
             const content=story.digest(rows,group.value,settings);
             const highlights=story.grouped(rows,group.value,settings).map(({key,items})=>key+' · '+story.eventOf(items.at(-1))).join('\n');

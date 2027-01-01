@@ -1,3 +1,4 @@
+import {scopeForInjection} from '../memory-store.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -33,7 +34,7 @@ globalThis.SillyTavern = { getContext: () => ctx };
 // Use real exported retrieval helpers, so the extracted production interceptor can
 // use the same helpers as the extension while persistence and AI work stay stubbed.
 const retriever = await import('../retriever.js');
-const sandbox = {
+const sandbox = {scopeForInjection,
     ...retriever, console, Number, SillyTavern: globalThis.SillyTavern,
     getSettings: () => settings, getCharacterWorldRealWorldRef: () => '',
     getNpcProfiles: async () => [], getItems: async () => [], getMilestones: async () => [],

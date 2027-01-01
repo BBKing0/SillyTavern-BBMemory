@@ -1,3 +1,4 @@
+import {storyPolicy} from './story-policy.js';
 import { getUserLocalForage } from './user-storage.js';
 /**
  * map-store.js —— BB-Memory v8.7.0 地图记忆数据层（第5支柱）
@@ -147,6 +148,7 @@ export async function addLocation(chatId, data, stage) {
     const now = Date.now();
     const id = generateId();
     const entry = {
+        ...storyPolicy.fields(data),
         id,
         name: data.name || '',
         description: data.description || '',

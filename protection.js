@@ -51,6 +51,9 @@ export function referenceErrors(data) {
         if(id&&sets[aliases[type]||type]&&!sets[aliases[type]||type].has(id))errors.push(from.id+' → '+type+'/'+id);
     }
     for(const k of groups)for(const r of rowsOf(k,data[k])){
+        for(const e of r.storyEvidence||[])test(r,e.group,e.id);
+        for(const g of r.knowledge?.grants||[])if(g.actor?.startsWith('npc/'))test(r,'npc',g.actor.slice(4));
+        for(const id of [r.validity?.replaces,r.plotState?.resolves])test(r,'memories',id);
         for(const id of r.relatedMemoryIds||[])test(r,'memories',id);
         for(const id of r.relatedEventIds||[])test(r,'milestones',id);
         for(const p of r.storyParticipants||[])if(p.type==='npc')test(r,'npc',p.id);

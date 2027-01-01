@@ -1,3 +1,5 @@
+import {storyPolicy} from './story-policy.js';
+import {readLibrary,groupName} from './library-ops.js';
 /** v9.4.7 NPC 人物小传：来源可选、主/副 API、草稿编辑及独立保存。 */
 import { getSettings, updateSettings, getNpcProfiles, updateNpcProfile } from './memory-store.js';
 import { loadCorrectionRows, searchCorrectionRows } from './memory-correction.js';
@@ -44,7 +46,8 @@ export async function collectBiographyContext(chatId, npc, options, ctx = SillyT
         add('当前预设', [...prompts, config.main_prompt, config.jailbreak_prompt, ctx.powerUserSettings?.sysprompt?.enabled ? ctx.powerUserSettings.sysprompt.content : ''].filter(Boolean).join('\n'));
     }
     if (options.biographyUseMemory) {
-        const rows = await loadCorrectionRows(chatId);
+        const {hidden}=storyPolicy.scope(await readLibrary(chatId),getSettings(),'',true);
+        const rows = (await loadCorrectionRows(chatId)).filter(r=>!hidden.has(groupName(r.pillar)+'/'+r.entry.id));
         const related = searchCorrectionRows(rows, [npc.name, ...(npc.aliases || [])].join(' '), getSettings());
         add('相关记忆', related.map(row => `${row.pillar} · ${row.title}\n` + row.fields.filter(f => f.path[0] !== 'biography').map(f => `${f.label}：${f.value}`).join('\n')).join('\n\n'));
     }
@@ -55,6 +58,7 @@ export async function generateNpcBiography(chatId, npcId, instruction = '', opti
     const settings = { ...getSettings(), ...options };
     const npc = (await getNpcProfiles(chatId)).find(n => n.id === npcId);
     if (!npc) throw new Error('NPC 已不存在');
+    if(npc.knowledge)throw Error('受限人物请手动撰写小传');
     if (String(SillyTavern.getContext().chatId) !== String(chatId)) throw new Error('聊天已切换');
     onProgress?.('正在读取选定来源…');
     const context = await collectBiographyContext(chatId, npc, settings);

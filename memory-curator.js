@@ -1,3 +1,5 @@
+import {readLibrary as storyLibrary,groupName as storyGroup} from './library-ops.js';
+import {storyPolicy} from './story-policy.js';
 import { story } from './story-rules.js';
 import { isProtected } from './protection.js';
 import { getUserLocalForage } from './user-storage.js';
@@ -266,7 +268,7 @@ export function buildCurationGroups(entries, newIds, config = {}) {
     const maxGroupSize = clampInt(config.maxGroupSize, 2, 40, CURATION_DEFAULTS.maxGroupSize);
     const includeArchived = config.includeArchived === true;
 
-    const pool = (Array.isArray(entries) ? entries : []).filter(entry =>
+    const pool = (Array.isArray(entries) ? entries : []).filter(entry => !storyPolicy.marked(entry)&&
         entry && typeof entry === 'object' && entry.id && (includeArchived || !isEntryArchived(entry)));
 
     const stats = {
@@ -429,7 +431,7 @@ export function buildFullAuditBatches(entries, pillar, duplicateGroups = [], bat
     const normalizedPillar = normalizeCurationPillar(pillar);
     const size = clampInt(batchSize, 1, 30, 8);
     const activeEntries = (Array.isArray(entries) ? entries : [])
-        .filter(entry => entry?.id && !isEntryArchived(entry));
+        .filter(entry => entry?.id && !storyPolicy.marked(entry) && !isEntryArchived(entry));
     const byId = new Map(activeEntries.map(entry => [String(entry.id), entry]));
     const used = new Set();
     const batches = [];
@@ -930,7 +932,9 @@ function pickCurationApi(settings, override) {
 export async function runCuration(chatId, groups, options = {}) {
     const settings = options.settings || getSettings();
     const minimumEntries = options.allowSingletons || options.auditMode ? 1 : 2;
-    const list = (Array.isArray(groups) ? groups : []).filter(g => g?.entries?.length >= minimumEntries);
+    const {hidden}=storyPolicy.scope(await storyLibrary(chatId),settings,'',true);
+    const list = (Array.isArray(groups) ? groups : []).filter(g => g?.entries?.length >= minimumEntries&&
+        !g.entries.some(e=>storyPolicy.marked(e)||hidden.has(storyGroup(g.pillar)+'/'+e.id)));
     const base = {
         ok: false,
         ops: [],
@@ -1430,6 +1434,16 @@ async function applySingleOp(chatId, op) {
     const pillar = normalizeCurationPillar(op.pillar);
     const crud = PILLAR_CRUD[pillar];
     if (!crud) throw new Error(`未知的数据柱：${op.pillar}`);
+    if(['merge','delete','split'].includes(op.op)){
+        const library=await storyLibrary(chatId),ids=new Set(op.ids||[]);
+        const protectedIds=storyPolicy.scope(library,getSettings(),'',true).hidden;
+        if(storyPolicy.rows(library,storyGroup(pillar)).some(r=>ids.has(r.id)&&(storyPolicy.marked(r)||protectedIds.has(storyGroup(pillar)+'/'+r.id))))
+            throw Error('来源有知情或时段规则，请先在手册核验');
+        if(pillar==='mem'&&(library.memories||[]).some(r=>ids.has(r.validity?.replaces)||ids.has(r.plotState?.resolves)))
+            throw Error('仍有状态或伏笔引用，请先调整关联');
+        if(pillar==='npc'&&storyPolicy.groups.some(k=>storyPolicy.rows(library,k).some(r=>r.knowledge?.grants?.some(g=>g.actor.startsWith('npc/')&&ids.has(g.actor.slice(4))))))
+            throw Error('仍有知情范围引用，请先调整关联');
+    }
     if (pillar === 'milestone' && op.result?.timelineId) {
         if (!(await getTimeline(chatId)).some(entry => entry.id === op.result.timelineId && !entry.archived && entry.status !== 'archived')) {
             throw new Error('里程碑标签引用的时间线已不存在，请重新选择');

@@ -1,3 +1,4 @@
+import {storyPolicy} from './story-policy.js';
 import {slotOf} from './extraction-safety.js';
 /** Injection records are attached to the user message that requested generation. */
 import { getSettings, getMemories, getNpcProfiles, getItems, getMilestones, getTimeline } from './memory-store.js';
@@ -136,6 +137,9 @@ export async function buildExtractionContext(chatId, options = {}) {
         }
     }
     const collections = await Promise.all(Object.values(LOADERS).map(loader => loader(chatId)));
+    const [memories,npc,items,milestones,timeline,places]=collections;
+    const safe=storyPolicy.scope({memories,npc,items,milestones,timeline,map:{locations:Object.fromEntries(places.map(p=>[p.id,p]))}},getSettings(),'',true).data;
+    collections.splice(0,collections.length,safe.memories,safe.npc,safe.items,safe.milestones,safe.timeline,Object.values(safe.map.locations));
     const entries = {}, injectedIds = {}, fingerprints = {};
     Object.keys(LOADERS).forEach((pillar, index) => {
         entries[pillar] = collections[index].filter(entry => entry?.id && entry.allowInjection!==false && !entry.archived && wanted[pillar].has(String(entry.id)));

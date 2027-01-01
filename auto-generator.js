@@ -10,7 +10,7 @@ import { monitored } from './api-monitor.js';
  */
 
 import {
-    getSettings, updateSettings, getMemories, addMemory, updateMemory,
+    storyIdentity, getSettings, updateSettings, getMemories, addMemory, updateMemory,
     addNpcProfile, addItem, addMilestone,
     upsertTimeline, getTimeline,
     updateNpcProfile, updateItem, updateMilestone,
@@ -1758,6 +1758,7 @@ async function extractMergedStage(chatId, userMessage, aiMessage, sourceInfo, pr
             total += saved.saved;
         }
         await stage.flush();
+        await afterStorySave(chatId,[sourceInfo],updateResult.applyResult?.applied);
         reportProgress('summarize', 4, 5, '正在汇总结果...', progressContext);
         console.log('[BB-Memory] 合并提取: NPC' + results.npc.length + '/物品' + results.items.length + '/里程碑' + (results.milestones || []).length + '/时间线' + (results.timeline || []).length + '/记忆' + limited.length + ' (保存' + total + '条)');
         reportProgress('done', 5, 5, '提取完成', progressContext);
@@ -2016,8 +2017,22 @@ export async function extractInitialDataFromContext(chatId, contextText, options
 }
 
 
+// Work only from verified saved records. A journal failure must not replay the extraction.
+async function afterStorySave(chatId,sources,updates){
+    try{
+        const id=storyIdentity(chatId);
+        if(!id.owner||(!['suggest','auto'].includes(id.book.permission)&&id.theme.mode==='silent'))return;
+        const {recordStoryTurn}=await import('./story-journal.js');
+        await recordStoryTurn(chatId,sources,updates);
+    }catch(error){globalThis.bbMemoryShowToast?.('记忆已写入，手册同步失败：'+error.message,'warning');}
+}
+
 async function saveInitialThreads(chatId, threads, sourceInfo, result, stage) {
     if (!Array.isArray(threads) || !threads.length) return;
+    if(storyIdentity(chatId).book.permission!=='legacy'){
+        result.skipped+=threads.length;
+        return;
+    }
     const existing = stage?.data.timeline ?? await getTimeline(chatId);
     const names = new Set(existing.filter(entry => !entry.archived).map(entry => String(entry.name || '').trim().toLowerCase()));
     for (const thread of threads) {
@@ -2190,6 +2205,7 @@ export async function extractFromContext(chatId, contextText, options = {}) {
             results.memories += saved.saved;
         }
         await stage.flush();
+        await afterStorySave(chatId,[sourceInfo],updateResult.applyResult?.applied);
         });
         notify('summarize', 4, '正在汇总提取结果...');
         notify('done', 5, '提取完成');
@@ -2507,6 +2523,7 @@ async function saveExtractedCandidatesUnlocked(chatId, candidates, onProgress) {
     }
 
     await stage.flush();
+    await afterStorySave(chatId,selected.map(getCandidateSourceInfo));
     return result;
 }
 

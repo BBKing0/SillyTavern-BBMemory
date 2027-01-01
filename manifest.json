@@ -4,9 +4,9 @@
     "js": "index.js",
     "css": "style.css",
     "author": "BB-Memory Dev",
-    "version": "9.6.6",
+    "version": "9.6.7",
     "homePage": "https://github.com/BBKing0/SillyTavern-BBMemory",
     "auto_update": true,
     "generate_interceptor": "bbMemoryInterceptor",
-    "description": "BB-Memory 9.6.6 · Studio workbench, recent injection evidence and continuation packages"
+    "description": "BB-Memory 9.6.7 · Story viewpoints, journal and themed announcements"
 }

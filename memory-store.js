@@ -1,3 +1,6 @@
+import {storyPolicy} from './story-policy.js';
+import {storyThemes} from './story-themes.js';
+import {getStableCharacterId as storyOwner} from './slot-identity.js';
 import { story } from './story-rules.js';
 import { isProtected } from './protection.js';
 import { getUserLocalForage, initializeUserStorage } from './user-storage.js';
@@ -241,6 +244,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     healthCheckClueStaleDays: 14,          // 线索板多久未更新时提醒
     // 时间线总结
     storyMode: 'legacy',
+    storyBook: {permission:'inherit',memories:5,rounds:3,milestones:1,major:true,autoPerson:true,autoEvent:false},
+    storyBookOverrides:{},storyViews:{},storyWorlds:{},storyTheme:storyThemes.defaults,storyThemeOverrides:{},
     storyBiographyEnabled: false,
     studioStatsEnabled: false,
     studioStatsWindow: 100,
@@ -324,6 +329,23 @@ export function getSettings() {
     normalizeInjectionSettings(s);
     if (migrateRealtimeDepth && typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
     return s;
+}
+
+export function storyIdentity(chatId,settings=getSettings()){
+    const owner=storyOwner(),binding=(settings.chatSlotBindings?.entries||settings.chatSlotBindings)?.[owner]?.[chatId];
+    const slot=String(binding?.slotName||binding||'default');
+    const key=JSON.stringify([owner,String(chatId),slot]),role=JSON.stringify([owner]);
+    const world=settings.storyWorlds?.[role]||'',global='global';
+    const keys=[key,role,...(world?['world/'+world]:[]),global];
+    const pick=(dict,defaultValue)=>keys.map(k=>dict?.[k]).find(Boolean)||defaultValue;
+    const book={...DEFAULT_SETTINGS.storyBook,...pick(settings.storyBookOverrides,settings.storyBook)};
+    if(book.permission==='inherit')book.permission=settings.storyMode==='legacy'?'legacy':'manual';
+    return {key,owner,role,world,slot,book,theme:storyThemes.clean(pick(settings.storyThemeOverrides,settings.storyTheme)),
+        view:owner?settings.storyViews?.[key]||{}:{}};
+}
+export function scopeForInjection(chatId,data,settings,query){
+    const storyView=Object.keys(settings.storyViews||{}).length?storyIdentity(chatId,settings).view:{};
+    return storyPolicy.scope(data,{...settings,storyView},query).data;
 }
 
 export function updateSettings(patch) {
@@ -676,6 +698,7 @@ export async function addNpcProfile(chatId, data, stage) {
     const profiles = stage?.data.npc ?? await getNpcProfiles(chatId);
     const now = Date.now();
     const entry = {
+        ...storyPolicy.fields(data),
         id: generateId(),
         name: data.name || '',
         aliases: normalizeAliases(data.aliases),
@@ -774,6 +797,7 @@ export async function addItem(chatId, data, stage) {
     const items = stage?.data.items ?? await getItems(chatId);
     const now = Date.now();
     const entry = {
+        ...storyPolicy.fields(data),
         id: generateId(),
         name: data.name || '',
         aliases: normalizeAliases(data.aliases),
@@ -869,6 +893,7 @@ export async function addMilestone(chatId, data, stage) {
     const now = Date.now();
     const settings = getSettings();
     const entry = {
+        ...storyPolicy.fields(data),
         id: generateId(),
         storyTime: data.storyTime || '',
         storyTimeSort: data.storyTimeSort ?? null,
@@ -1011,6 +1036,7 @@ export async function upsertTimeline(chatId, threadData, stage) {
     }
 
     const thread = {
+        ...storyPolicy.fields(threadData),
         id: threadData.id || generateId(),
         name: threadData.name || '',
         type: threadData.type || 'plot',        // plot | emotional | side | world
@@ -1076,6 +1102,7 @@ export async function addMemory(chatId, data, stage) {
     const memories = stage?.data.memories ?? await getMemories(chatId);
     const now = Date.now();
     const entry = {
+        ...storyPolicy.fields(data),
         id: generateId(),
         title: data.title || '',
         type: data.type || 'event',           // event | emotion | habit | fact
@@ -1162,6 +1189,7 @@ export function normalizeRealtimeEntry(data = {}, options = {}) {
     const floor = typeof data.createdFloor === 'number' ? data.createdFloor
         : (typeof data.sourceFloor === 'number' ? data.sourceFloor : -1);
     return {
+        ...storyPolicy.fields(data),
         id: data.id || generateId(),
         ...(data.manualLock ? {manualLock:data.manualLock}:{}),
         kind: normalizeRealtimeKind(data.kind),
@@ -1802,7 +1830,7 @@ export async function clearAllData(chatId,{localOnly=false}={}) {
     const ctx = getContext();
     if (!ctx.chatMetadata) ctx.chatMetadata = {};
     ctx.chatMetadata[BACKUP_METADATA_KEY] = JSON.stringify({
-        version: '9.6.6',
+        version: '9.6.7',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2184,7 +2212,7 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         realtime,
     };
     const backup = {
-        version: '9.6.6',
+        version: '9.6.7',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2385,7 +2413,7 @@ async function restoreClueBoardBackup(chatId, backupBoard, idMaps = {}) {
 
 async function restoreBackupPayload(chatId, backup) {
     if (!backup || typeof backup !== 'object') return { restored: 0, skipped: 0, merged: 0 };
-    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5','9.6.6'].includes(backup.version)&&backup.data){
+    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5','9.6.6','9.6.7'].includes(backup.version)&&backup.data){
         const {readLibrary,commitLibrary}=await import('./library-ops.js');
         const {previewArchive}=await import('./studio-import.js');
         const {watchSource}=await import('./extraction-safety.js');
@@ -3012,7 +3040,7 @@ export async function exportMemories(chatId) {
     const recentInjections=settings.studioStatsEnabled?(await import('./extraction-context.js')).recentInjections(chatId,getContext().chat,settings.studioStatsWindow):null;
     return JSON.stringify({
         ...(recentInjections?{recentInjections}:{}),
-        version: '9.6.6',
+        version: '9.6.7',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         origin:(await import('./library-ops.js')).librarySource(chatId),

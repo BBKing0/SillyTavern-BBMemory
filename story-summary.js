@@ -1,3 +1,5 @@
+import {storyPolicy} from './story-policy.js';
+import {readLibrary} from './library-ops.js';
 /** v9.5.1 按所选范围逐线总结，采纳时记录现实时间，审核与撤销沿用整理器。 */
 import { getSettings, updateSettings, getTimeline, getMilestones, getCalendarDescription, upsertTimeline } from './memory-store.js';
 import { generateSummaryBatches, summarySources, milestoneTimelineId } from './story-summary-plan.js';
@@ -79,7 +81,8 @@ async function buildJointSummary(chatId, options) {
     let target = options.target || settings.timelineSummaryTarget || 'both';
     if (!SUMMARY_TARGETS[target]) throw new Error('无效的总结修改范围');
     alive(chatId, options.signal);
-    const [allTimeline, allMilestones, calendar] = await Promise.all([getTimeline(chatId), getMilestones(chatId), getCalendarDescription(chatId)]);
+    const [raw, calendar] = await Promise.all([readLibrary(chatId),getCalendarDescription(chatId)]);
+    const {timeline:allTimeline, milestones:allMilestones}=storyPolicy.scope({...raw,timeline:raw.timeline||[],milestones:raw.milestones||[]},settings,'',true).data;
     const { timeline, milestones, scope, timelineId } = selectSummarySources(allTimeline, allMilestones, { ...options, scope:options.scope || settings.timelineSummaryScope });
     if (scope === 'all_threads') {
         if (target === 'milestone') throw new Error('“所有时间线”不包含里程碑，请调整允许修改或资料范围');
@@ -220,9 +223,12 @@ export async function applyJointSummary(chatId, ops, target, options = {}) {
     alive(chatId, options.signal);
     ops.forEach(op => validateSummaryOp(op, target, options.allowed));
     const curator = await import('./memory-curator.js');
-    const current = await getTimeline(chatId);
+    const scoped=storyPolicy.scope(await readLibrary(chatId),getSettings(),'',true);
+    const current=scoped.data.timeline||[];
+    for(const op of ops)if(op.ids.some(id=>scoped.hidden.has((op.pillar==='timeline'?'timeline/':'milestones/')+id)))
+        throw Error('来源知情范围已变化，请重新生成');
     for (const op of ops.filter(o => o.isNewTimeline)) if (current.some(t => t.id === op.ids[0])) throw new Error('新时间线 ID 已存在，请重新生成');
-    const milestones = await getMilestones(chatId);
+    const milestones = scoped.data.milestones||[];
     for (const op of ops.filter(o => o.isNewTimeline)) {
         for (const entry of op.result.entries) if (!milestones.some(m => m.id === entry.refId)) throw new Error('新时间线引用的里程碑已不存在，请重新生成');
         for (const source of op.sourceMilestones || []) {

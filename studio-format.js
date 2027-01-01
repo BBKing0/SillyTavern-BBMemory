@@ -1,3 +1,4 @@
+import {storyPolicy} from './story-policy.js';
 import { story } from './story-rules.js';
 import { buildEmbeddingText } from './vector-rules.js';
 import { groups, rowsOf, same, contentKeys, checkLocked, isProtected, referenceErrors } from './protection.js';
@@ -201,6 +202,20 @@ function assertToggle(before,after){
     if(!same(expected,after))throw Error('仅允许整条锁定或解锁，保留原有字段和节点保护');
 }
 export function validateLinks(data){
+    const links=new Map();
+    for(const k of groups)for(const row of rowsOf(k,data[k])){
+        storyPolicy.validate(row);
+        const refs=[row.validity?.replaces,row.plotState?.resolves].filter(Boolean);
+        if(refs.length&&k!=='memories')throw Error('状态和兑现关系请指向长期记忆');
+        if(refs.length)links.set(row.id,refs);
+    }
+    const done=new Set(),path=new Set();
+    function visit(id){
+        if(done.has(id))return;
+        if(path.has(id))throw Error('取代或兑现关系不能自指或成环');
+        path.add(id);for(const ref of links.get(id)||[])visit(ref);path.delete(id);done.add(id);
+    }
+    for(const id of links.keys())visit(id);
     const lines=data.timeline||[];
     if(lines.filter(l=>l.storyKind==='world'&&!l.archived&&l.status!=='archived').length>1)throw Error('同一存档只能有一条启用的世界主线');
     for(const l of lines)if(l.storyKind)story.validateLine(l);

@@ -1,3 +1,4 @@
+import {storyPolicy} from './story-policy.js';
 import { getUserLocalForage } from './user-storage.js';
 /**
  * clue-board.js —— BB-Memory v8.8.4 线索板系统
@@ -84,6 +85,7 @@ export async function setClueBoard(chatId, data, options = {}) {
 export async function addClueNode(chatId, data) {
     const board = await loadBoard(chatId);
     const node = {
+        ...storyPolicy.fields(data),
         id: generateId(),
         refType: data.refType || 'mem',
         refId: data.refId || '',
@@ -134,6 +136,7 @@ export async function updateClueNode(chatId, nodeId, patch) {
 export async function addClueConnection(chatId, data) {
     const board = await loadBoard(chatId);
     const conn = {
+        ...storyPolicy.fields(data),
         id: generateId(),
         fromNodeId: data.fromNodeId || '',
         toNodeId: data.toNodeId || '',

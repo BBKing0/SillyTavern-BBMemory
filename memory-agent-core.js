@@ -1,3 +1,5 @@
+import {storyPolicy} from './story-policy.js';
+import {readLibrary as storyLibrary, groupName as storyGroup} from './library-ops.js';
 import { monitored } from './api-monitor.js';
 /** v9.4.7 记忆管家：只读调查、多轮取证、建议预览、用户选择后执行。 */
 import { getSettings } from './memory-store.js';
@@ -134,7 +136,8 @@ export async function runAgentQuery(chatId, userMessage, history = [], onAction,
     try {
         assertActive(chatId, signal);
         options.onProgress?.('正在扫描当前聊天全库…');
-        const rows = await loadCorrectionRows(chatId);
+        const {hidden}=storyPolicy.scope(await storyLibrary(chatId),getSettings(),'',true);
+        const rows = (await loadCorrectionRows(chatId)).filter(row=>!hidden.has(storyGroup(row.pillar)+'/'+row.entry.id));
         const settings = getSettings();
         const pageSize = setting('agentPageSize', 20, 1, 100);
         const detailChars = setting('agentDetailChars', 12000, 1000, 50000);

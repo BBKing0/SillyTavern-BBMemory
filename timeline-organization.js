@@ -1,5 +1,7 @@
+import {storyPolicy} from './story-policy.js';
+import {readLibrary} from './library-ops.js';
 /** v9.5.1 时间线标签分配与合并：完整资料、人工审核、草稿和整理撤销。 */
-import { getSettings, getTimeline, getMilestones } from './memory-store.js';
+import { getSettings } from './memory-store.js';
 import { callMainApi, callCustomApi } from './auto-generator.js';
 import { parseSummaryJson } from './story-summary-plan.js';
 import { getUserLocalForage, initializeUserStorage, userStorageKey } from './user-storage.js';
@@ -167,6 +169,10 @@ export function validateTimelineOrganizationOp(op, mode, allowed) {
     }
 }
 
+async function organizationScope(chatId){
+    const safe=storyPolicy.scope(await readLibrary(chatId),getSettings(),'',true).data;
+    return {timeline:safe.timeline||[],milestones:safe.milestones||[]};
+}
 const running = new Set();
 export async function generateTimelineOrganization(chatId, options = {}) {
     await initializeUserStorage({verify:true});
@@ -176,7 +182,7 @@ export async function generateTimelineOrganization(chatId, options = {}) {
     running.add(lock);
     try {
         options.onProgress?.('正在读取全部时间线与里程碑…');
-        const [timeline,milestones] = await Promise.all([getTimeline(chatId),getMilestones(chatId)]);
+        const {timeline,milestones}=await organizationScope(chatId);
         alive(chatId,options.signal);
         if (!timeline.some(active)) throw new Error('当前聊天没有可用时间线，请先创建时间线');
         if (mode === 'tags' && !milestones.some(active)) throw new Error('当前聊天没有可安排标签的里程碑');
@@ -216,7 +222,7 @@ function checkSources(sources, current, fields) {
 export async function applyTimelineOrganization(chatId, ops, options = {}) {
     await initializeUserStorage({verify:true}); alive(chatId,options.signal);
     const mode = ensureMode(options.mode || ops[0]?.organizationMode);
-    const [timeline,milestones] = await Promise.all([getTimeline(chatId),getMilestones(chatId)]);
+    const {timeline,milestones}=await organizationScope(chatId);
     alive(chatId,options.signal);
     const consumed = new Set();
     for (const op of ops) {

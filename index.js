@@ -1,9 +1,11 @@
+import {openHandbook,initStoryEvents} from './story-journal.js';
+import {scopeForInjection,storyIdentity} from './memory-store.js';
 import { retrievalProfile } from './retrieval-profile.js';
 import { userStorageKey, initializeUserStorage, watchUserSession } from './user-storage.js';
 import { openMemoryOrganization, configureMemoryOrganization } from './memory-organization.js';
 import { captureInjectionContext, initInjectionContextTracking } from './extraction-context.js';
 /**
- * index.js —— BB-Memory v9.6.6 主入口
+ * index.js —— BB-Memory v9.6.7 主入口
  *
  * 五柱架构编排器：NPC档案 / 物品栏 / 里程碑 / 记忆条目 / 实时记忆。
  * 负责初始化、拦截器、UI、斜杠命令。
@@ -135,7 +137,7 @@ let chatSwitchSuppressDeletesUntil = 0;
 let sidebarRefreshTimer = null;
 const handledChatSwitchPrompts = new Set();
 
-const SETTINGS_EXPORT_VERSION = '9.6.6';
+const SETTINGS_EXPORT_VERSION = '9.6.7';
 const SETTINGS_EXPORT_KEYS = [
     'enabled',
     'backupTimeoutSeconds','autoLockEdits','shortReplyChars','longEmptyChars','apiMonitor','apiGuard','guardAbsolute','guardBatch','guardRatio','guardMinimum','guardWindow','apiContextLimit',
@@ -540,6 +542,8 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
         settings.realtimeEnabled === false ? Promise.resolve([]) : getRealtimeMemories(chatId),  // v9.3.3 第五柱
     ]);
 
+    ({npc,items,milestones,memories,timeline,clueBoard,map:mapData,realtime:realtimeAll}=scopeForInjection(chatId,
+        {npc,items,milestones,memories,timeline,clueBoard,map:mapData,realtime:realtimeAll},settings,userMessage));
     let world;
     if(settings.worldEnabled){
         const state=prepareWorld(chatId,mapData,npc,userMessage,settings);
@@ -658,6 +662,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
         if (!injectedMilestoneIds || injectedMilestoneIds.has(String(t.id))) hitRecords.push({ collection: 'milestone', id: t.id });
     }
     for (const r of merged) {
+        if(r.memory._storyProjection)continue;
         // 未命中摘要只作上下文兜底，不能增加检索命中计数。
         const actual = injectedMemoryDetails.get(String(r.memory.id)) || r.eternalInjection;
         if (actual?.matched === false && (actual.level || r.level) === 'L2') continue;
@@ -733,7 +738,7 @@ globalThis.bbMemoryInterceptor = async function (chat, contextSize, abort, type)
         captureInjectionContext(chatId, contextUser, {
             npc: injectedNpcs,
             item: injectedItems,
-            mem: injectedMerged.map(r => r.memory),
+            mem: injectedMerged.filter(r=>!r.memory._storyProjection).map(r => r.memory),
             milestone: filterMilestoneHits(milestones),
             timeline: filterTimelineHits(timelineForInjection.timeline || timelineForInjection.threads || []),
             location: (stats.mapLocationIds || []).map(id => mapData?.locations?.[id]).filter(Boolean),
@@ -2248,7 +2253,7 @@ function bindSidebarEvents() {
     document.querySelector('#bb_export_retrieval_btn')?.addEventListener('click', () => {
         try {
             const settings=getSettings();
-            const profile=retrievalProfile({...settings,worldRealWorldRef:getCharacterWorldRealWorldRef(settings)},SillyTavern.getContext());
+            const profile=retrievalProfile({...settings,storyView:storyIdentity(getChatId(),settings).view,worldRealWorldRef:getCharacterWorldRealWorldRef(settings)},SillyTavern.getContext());
             downloadTextFile('bb-studio-retrieval-'+Date.now()+'.json',JSON.stringify(profile,null,2));
             showToast('已导出 Studio 检索配置，含分类名和模型名称，不含连接、聊天或自定义提示词','success');
         }catch(e){showToast('检索配置导出失败：'+e.message,'error');}
@@ -2328,6 +2333,7 @@ function bindSidebarEvents() {
     bindInput('#bb_entity_tier_promote_threshold', 'entityTierPromoteThreshold', 'number');
     bindInput('#bb_entity_tier_demote_threshold', 'entityTierDemoteThreshold', 'number');
     bindCheckbox('#bb_story_related_summary','storyRelatedSummary');
+    document.getElementById('bb_story_book')?.addEventListener('click',()=>openHandbook(getChatId()));
     bindCheckbox('#bb_story_biography','storyBiographyEnabled');
     bindCheckbox('#bb_studio_stats','studioStatsEnabled');
     bindInput('#bb_studio_window','studioStatsWindow','number');
@@ -4837,7 +4843,7 @@ async function handleFloatingMenuAction(action) {
 async function init() {
     try { await initializeUserStorage(); watchUserSession(); }
     catch (error) { showToast(error.message, 'error'); _bbInitCalled = false; return; }
-    console.log('[BB-Memory] v9.6.6 初始化开始...');
+    console.log('[BB-Memory] v9.6.7 初始化开始...');
 
     // 确保默认设置
     getSettings();
@@ -4997,6 +5003,7 @@ async function init() {
         if (chatChanged && ev) ev.on(chatChanged, onChatChanged);
 
         initWorld();
+        initStoryEvents();
         const msgReceived = eventTypes.MESSAGE_RECEIVED;
         if (msgReceived && ev && !getSettings().autoGenEnabled) {
             ev.on(msgReceived, onNewMessage);
@@ -5035,7 +5042,7 @@ async function init() {
         refreshExtractionFloorStatus();
     }, 500);
 
-    console.log('[BB-Memory] v9.6.6 初始化完成');
+    console.log('[BB-Memory] v9.6.7 初始化完成');
 }
 
 // v6.1: MutationObserver 监听 .mes 删除事件 → 自动清理关联记忆

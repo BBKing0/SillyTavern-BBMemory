@@ -287,6 +287,7 @@ function buildManagerHTML(npc, items, timeline, memories, mapLocations, chatId, 
                 <button class="menu_button" id="bb_mgr_export" title="导出记忆到JSON文件">
                     <i class="fa-solid fa-download"></i> 导出
                 </button>
+                <button class="menu_button" id="bb_mgr_handbook">故事手册</button>
                 <button class="menu_button" id="bb_mgr_stories">故事线与审核</button>
                 <button class="menu_button" id="bb_mgr_safety">人工核验</button>
                 <button class="menu_button" id="bb_mgr_import" title="从JSON文件导入">
@@ -827,6 +828,10 @@ function bindManagerEvents(overlay, chatId) {
     });
 
     // 导出
+    overlay.querySelector('#bb_mgr_handbook')?.addEventListener('click',async()=>{
+        try{await (await import('./story-journal.js')).openHandbook(chatId);}
+        catch(e){showToast('打开手册失败 '+e.message,'error');}
+    });
     overlay.querySelector('#bb_mgr_stories')?.addEventListener('click',async()=>{
         try{
             showToast('正在读取故事线…','info');

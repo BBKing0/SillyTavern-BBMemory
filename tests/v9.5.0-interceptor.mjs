@@ -50,7 +50,7 @@ let noData = false, actualBuild;
 const hitFrames = [];
 const sandbox = {
     console, structuredClone, SillyTavern:globalThis.SillyTavern,
-    getSettings:store.getSettings, getCharacterWorldRealWorldRef:()=>'',
+    scopeForInjection:store.scopeForInjection, getSettings:store.getSettings, getCharacterWorldRealWorldRef:()=>'',
     getNpcProfiles:async id=>noData?[]:store.getNpcProfiles(id), getItems:async id=>noData?[]:store.getItems(id),
     getMilestones:async id=>noData?[]:store.getMilestones(id), getMemories:async id=>noData?[]:store.getMemories(id),
     getTimeline:async id=>noData?[]:store.getTimeline(id),getClueBoard:async()=>({nodes:[]}),getMap:async()=>({locations:{}}),getRealtimeMemories:async()=>[],

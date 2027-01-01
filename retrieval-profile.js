@@ -15,6 +15,7 @@ export function retrievalProfile(settings, context={}){
         const value=settings[key];
         if(typeof value==='boolean'||Number.isFinite(value)||typeof value==='string'&&value.length<=128)values[key]=value;
     }
+    if(settings.storyView)values.storyView={actor:String(settings.storyView.actor||''),time:String(settings.storyView.time||'')};
     values.enabledCategories=Object.fromEntries(Object.entries(settings.enabledCategories||{})
         .filter(([k,v])=>!['__proto__','prototype','constructor'].includes(k)&&v===true));
     const display=settings.memoryDisplay||{};
