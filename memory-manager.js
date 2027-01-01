@@ -827,13 +827,17 @@ function bindManagerEvents(overlay, chatId) {
 
     // 导出
     overlay.querySelector('#bb_mgr_export')?.addEventListener('click', async () => {
+        showToast('正在检查向量库并导出…','info');
+        try{
         const json = await exportMemories(chatId);
         const blob = new Blob([json], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url; a.download = `bb-memory-${chatId}-${Date.now()}.json`; a.click();
         URL.revokeObjectURL(url);
-        showToast('已导出', 'success');
+        const pack=JSON.parse(json).vectorPack;
+        showToast('已导出 · 本地打包 '+pack.recordCount+'/'+pack.referenceCount+' 个唯一引用 · 当前模型可用 '+pack.usableCount+'/'+pack.entryCount+' 条 · 缺失或异常 '+pack.missingCount,pack.missingCount?'warning':'success');
+        }catch(error){showToast('导出失败 '+error.message,'error');}
     });
 
     // 导入

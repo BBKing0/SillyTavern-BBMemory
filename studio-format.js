@@ -1,4 +1,5 @@
-import { groups, rowsOf, same, checkLocked, isProtected, referenceErrors } from './protection.js';
+import { buildEmbeddingText } from './vector-rules.js';
+import { groups, rowsOf, same, contentKeys, checkLocked, isProtected, referenceErrors } from './protection.js';
 
 import { validateWorld } from './world-model.js';
 // This pure module is also embedded verbatim in the standalone HTML.
@@ -69,9 +70,12 @@ export function compact(project,group){
             return {id:'r'+(i+1),fields,...(Object.keys(readOnly).length?{readOnly}:{})};
         })};
 }
-function invalidate(row,group){
-    if(!['clueBoard','realtime'].includes(group)){row.embedding=null;row.embeddingRef=null;}
+function invalidate(row,group,fields,prior){
+    if(fields?.length===0)return;
     delete row._bbmemSourceRollback;
+    if(prior&&typeof buildEmbeddingText==='function'&&buildEmbeddingText(prior)===buildEmbeddingText(row))return;
+    if(fields&&!fields.some(f=>['title','name','summary','content','description','event','significance','role','personality','location','region','subject','target','entries','relationships','edges','tags'].includes(f)))return;
+    if(!['clueBoard','realtime'].includes(group)){row.embedding=null;row.embeddingRef=null;}
 }
 function describe(op){
     return op.group+'/'+op.id+(op.field?'.'+op.field:'')+' '+JSON.stringify(op.before??'∅')+' → '+JSON.stringify(op.value??'∅');
@@ -103,7 +107,7 @@ export function applyCompact(project,file){
             if(same(row[field],value))continue;
             if(typeof value!=='string'||!editable(row,field))throw Error('不可编辑 '+item.id+'.'+field);
             log.push(describe({group:k,id:row.id,field,before:row[field],value}));
-            row[field]=value;invalidate(row,k);
+            const prior={...row};row[field]=value;invalidate(row,k,[field],prior);
         }
         if(item.action==='delete'){
             if(isProtected(row))throw Error('禁止删除已保护条目');
@@ -176,7 +180,7 @@ export function previewChanges(prev,origin,file){
                 }else{
                     if(!editable(row,field)||typeof value!=='string'||typeof op.before!=='string'&&!(op.before==null&&optionalText.includes(field)))throw Error('字段不可编辑或已锁定');
                     if(!same(row[field],op.before))throw Error('酒馆现值 '+JSON.stringify(row[field]));
-                    row[field]=value;invalidate(row,k);
+                    const prior={...row};row[field]=value;invalidate(row,k,[field],prior);
                 }
             }
             applied.push(describe(op));
@@ -185,4 +189,139 @@ export function previewChanges(prev,origin,file){
     const existing=new Set(referenceErrors(prev));
     conflicts.push(...referenceErrors(next).filter(s=>!existing.has(s)).map(s=>'缺失引用 '+s));
     return {next,applied,conflicts,skipped};
+}
+
+// A structured edit carries just the touched fields. Live counters and embeddings never come from the file.
+export const structureSchema='bb-studio-changes-v2';
+const lockOf=r=>r?.manualLock??null;
+const fieldsOf=r=>Object.fromEntries(contentKeys(r).map(f=>[f,r[f]]));
+function assertToggle(before,after){
+    const expected={fields:[],children:[],...before,all:!before?.all};
+    if(!same(expected,after))throw Error('仅允许整条锁定或解锁，保留原有字段和节点保护');
+}
+export function validateLinks(data){
+    for(const [k,parent] of [['timeline','parentThreadId'],['map','parentId']]){
+        const parents=new Map(rowsOf(k,data[k]).map(r=>[r.id,r[parent]])),done=new Set();
+        for(const start of parents.keys()){
+            const path=new Set();
+            for(let id=start;id&&parents.has(id)&&!done.has(id);id=parents.get(id)){
+                if(path.has(id))throw Error(k+' 父级形成循环 '+id);
+                path.add(id);
+            }
+            for(const id of path)done.add(id);
+        }
+    }
+}
+function checkShape(k,r){
+    if(k==='timeline'&&(typeof r.name!=='string'||!r.name.trim()||!Array.isArray(r.entries)))throw Error('时间线需要名称和节点数组');
+    const lock=r.manualLock;
+    if(lock&&((lock.all!=null&&typeof lock.all!=='boolean')||(lock.fields||[]).some(f=>typeof f!=='string')||
+        (lock.children||[]).some(c=>!c?.id||typeof c.key!=='string'||!Array.isArray(c.fields))))throw Error('保护格式无效');
+    for(const key of ['entries','edges','relationships','tags','relatedMemoryIds','relatedEventIds']){
+        if(r[key]!=null&&!Array.isArray(r[key]))throw Error(key+' 需要数组');
+    }
+    for(const e of r.entries||[]){
+        if(!e||typeof e!=='object'||Array.isArray(e)||e.refId!=null&&typeof e.refId!=='string')throw Error('时间线节点格式错误');
+    }
+}
+export function makeStructuredChanges(project){
+    const {origin,exportedAt:baseline,data}=project.base,work=project.work.data,ops=[];
+    if(!origin?.chatId||!baseline)throw Error('缺少来源，请从酒馆重新导出基线');
+    if(!same(data.map?.world,work.map?.world))throw Error('世界状态请用工作副本单独恢复');
+    for(const k of groups){
+        if(!data[k])continue;
+        validateGroup(k,work[k]);
+        const current=new Map(rowsOf(k,work[k]).map(r=>[r.id,r]));
+        for(const old of rowsOf(k,data[k])){
+            const row=current.get(old.id),target={group:k,id:old.id,lock:lockOf(old)};
+            current.delete(old.id);
+            if(!row){checkLocked(old,null);ops.push({...target,action:'delete',before:fieldsOf(old)});continue;}
+            const before={},value={};
+            for(const f of new Set([...contentKeys(old),...contentKeys(row)]))if(!same(old[f],row[f])){
+                if(!Object.hasOwn(row,f))throw Error('不支持移除字段 '+f);
+                if(Object.hasOwn(old,f))before[f]=old[f];
+                value[f]=row[f];
+            }
+            const lock=lockOf(row);
+            if(!same(target.lock,lock))assertToggle(target.lock,lock);
+            if(Object.keys(value).length||!same(target.lock,lock)){
+                if(old.manualLock?.all&&Object.keys(value).length)throw Error('条目已锁定，请先在酒馆单独核验解锁，重新导出后再编辑');
+                checkLocked(old,{...row,manualLock:old.manualLock});
+                ops.push({...target,action:'edit',before,value,afterLock:lock});
+            }
+        }
+        for(const [id,row] of current){
+            const value={...fieldsOf(row),id,source:'manual',createdAt:row.createdAt??baseline};
+            if(row.manualLock)value.manualLock=row.manualLock;
+            ops.push({group:k,id,action:'add',value});
+        }
+    }
+    const file={schema:structureSchema,origin,baseline,project:project.id,ops};
+    const preview=previewStructured(data,origin,file);
+    if(preview.conflicts.length)throw Error(preview.conflicts[0]);
+    return file;
+}
+export function previewStructured(prev,origin,file){
+    if(file.schema!==structureSchema||!file.baseline||!Array.isArray(file.ops)||!origin?.chatId||
+        ['chatId','character','slot'].some(k=>file.origin?.[k]!==origin[k]))throw Error('来源存档或格式不一致，未写入');
+    const next=structuredClone(prev),applied=[],conflicts=[],locks=[],targets=new Set(),maps=new Map();
+    let skipped=0;
+    for(const op of file.ops){
+        const {group:k,id,action,before,value,lock,afterLock}=op,key=k+'/'+id;
+        if(!groups.includes(k)||typeof id!=='string'||!id||unsafe(id)||targets.has(key)||
+            !['edit','add','delete'].includes(action))throw Error('无效或重复操作 '+key);
+        targets.add(key);
+        if(!maps.has(k)){
+            next[k]??=k==='map'?{locations:{}}:k==='clueBoard'?{nodes:[],connections:[]}:[];
+            validateGroup(k,next[k]);
+            maps.set(k,new Map(rowsOf(k,next[k]).map(r=>[r.id,r])));
+        }
+        const row=maps.get(k).get(id);
+        try{
+            if(action==='add'){
+                if(value?.id!==id||value.source!=='manual'||!Number.isFinite(value.createdAt)||
+                    Object.keys(value).some(f=>!['id','source','createdAt','manualLock'].includes(f)&&!contentKeys(value).includes(f)))throw Error('新增字段或来源无效');
+                if(row){
+                    if(same(fieldsOf(row),fieldsOf(value))&&same(lockOf(row),lockOf(value))&&row.createdAt===value.createdAt){skipped++;continue;}
+                    throw Error('新增 ID 冲突，请重新匹配');
+                }
+                checkShape(k,value);
+                if(value.manualLock)locks.push(key+' 新增保护 '+JSON.stringify(value.manualLock));
+                mutate(next,k,op);
+            }else if(action==='delete'){
+                if(!row){skipped++;continue;}
+                checkLocked(row,null);
+                if(!same(lockOf(row),lock)||!same(fieldsOf(row),before))throw Error('删除目标已更新');
+                mutate(next,k,{...op,before:row});
+            }else{
+                if(!row)throw Error('目标已消失');
+                if(!value||typeof value!=='object'||Array.isArray(value)||!before||!Object.hasOwn(op,'afterLock'))throw Error('字段格式错误');
+                const keys=Object.keys(value),changed=keys.filter(f=>!same(row[f],value[f]));
+                if(keys.some(f=>unsafe(f)||!contentKeys(value).includes(f)))throw Error('禁止改写内部字段');
+                if(!changed.length&&same(lockOf(row),afterLock)){skipped++;continue;}
+                if(lock?.all&&changed.length)throw Error('请先在酒馆单独核验解锁');
+                if(!same(lockOf(row),lock))throw Error('锁已变化');
+                for(const f of changed){
+                    if(!same(row[f],before[f]))throw Error(f+' 酒馆现值 '+JSON.stringify(row[f]));
+                    if(row[f]!=null&&(typeof row[f]!==typeof value[f]||Array.isArray(row[f])!==Array.isArray(value[f])))throw Error(f+' 类型发生变化');
+                }
+                const updated={...row,...value};
+                if(k==='clueBoard'&&!!row.fromNodeId!==!!updated.fromNodeId)throw Error('节点类型冲突');
+                checkShape(k,updated);checkLocked(row,updated);
+                if(!same(lock,afterLock)){
+                    assertToggle(lock,afterLock);
+                    locks.push(key+' '+(row.title||row.name||'')+(afterLock.all?' 加锁 ':' 解锁 ')+JSON.stringify(lock)+' → '+JSON.stringify(afterLock));
+                    updated.manualLock=afterLock;
+                }
+                invalidate(updated,k,changed,row);Object.assign(row,updated);
+                if(changed.length)delete row._bbmemSourceRollback;
+            }
+            applied.push(action+' '+describe(op));
+        }catch(e){conflicts.push(key+' · '+e.message);}
+    }
+    for(const k of maps.keys())validateGroup(k,next[k]);
+    validateLinks(next);
+    const old=new Set(referenceErrors(prev));
+    conflicts.push(...referenceErrors(next).filter(e=>!old.has(e)).map(e=>'缺失引用 '+e));
+    return {next,applied,conflicts,locks,skipped};
 }

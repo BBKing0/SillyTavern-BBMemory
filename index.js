@@ -1,8 +1,9 @@
+import { retrievalProfile } from './retrieval-profile.js';
 import { userStorageKey, initializeUserStorage, watchUserSession } from './user-storage.js';
 import { openMemoryOrganization, configureMemoryOrganization } from './memory-organization.js';
 import { captureInjectionContext, initInjectionContextTracking } from './extraction-context.js';
 /**
- * index.js —— BB-Memory v9.6.3 主入口
+ * index.js —— BB-Memory v9.6.4 主入口
  *
  * 五柱架构编排器：NPC档案 / 物品栏 / 里程碑 / 记忆条目 / 实时记忆。
  * 负责初始化、拦截器、UI、斜杠命令。
@@ -54,7 +55,7 @@ import {
 
 import { getClueBoard, getClueBoardPromptTemplates } from './clue-board.js';
 import { getMap } from './map-store.js';  // v8.7.0
-import { hydrateCollectionEmbeddings, hydrateMapEmbeddings } from './vector-store.js';
+import { hydrateCollectionEmbeddings, hydrateMapEmbeddings, buildEmbeddingText } from './vector-store.js';
 import {
     DEFAULT_AGENT_SYSTEM_PROMPT,
     DEFAULT_CURATE_FULL_AUDIT_PROMPT,
@@ -134,7 +135,7 @@ let chatSwitchSuppressDeletesUntil = 0;
 let sidebarRefreshTimer = null;
 const handledChatSwitchPrompts = new Set();
 
-const SETTINGS_EXPORT_VERSION = '9.6.3';
+const SETTINGS_EXPORT_VERSION = '9.6.4';
 const SETTINGS_EXPORT_KEYS = [
     'enabled',
     'backupTimeoutSeconds','autoLockEdits','shortReplyChars','longEmptyChars','apiMonitor','apiGuard','guardAbsolute','guardBatch','guardRatio','guardMinimum','guardWindow','apiContextLimit',
@@ -2236,6 +2237,15 @@ function bindSidebarEvents() {
         }
     });
 
+    document.querySelector('#bb_export_retrieval_btn')?.addEventListener('click', () => {
+        try {
+            const settings=getSettings();
+            const profile=retrievalProfile({...settings,worldRealWorldRef:getCharacterWorldRealWorldRef(settings)},SillyTavern.getContext());
+            downloadTextFile('bb-studio-retrieval-'+Date.now()+'.json',JSON.stringify(profile,null,2));
+            showToast('已导出 Studio 检索配置，含分类名和模型名称，不含连接、聊天或自定义提示词','success');
+        }catch(e){showToast('检索配置导出失败：'+e.message,'error');}
+    });
+
     const importSettingsInput = document.querySelector('#bb_import_extract_settings_file');
     document.querySelector('#bb_import_extract_settings_btn')?.addEventListener('click', () => {
         importSettingsInput?.click();
@@ -2648,11 +2658,30 @@ function bindSidebarEvents() {
                 { key: 'timeline', label: '时间线', entries: timeline },
                 { key: 'map', label: '地图', entries: Object.values(mapData?.locations || {}) },
             ];
+            const {watchSource}=await import('./extraction-safety.js');
+            const verify=watchSource(chatId);
+            for(const group of collections){
+                await hydrateCollectionEmbeddings(chatId,group.entries);
+                group.entries=group.entries.filter(r=>!r.embedding&&r.allowInjection!==false&&r.injectionDisplay?.mode!=='off'&&buildEmbeddingText(r));
+            }
+            verify();
+            const total=collections.reduce((n,g)=>n+g.entries.length,0);
+            if(!total){showToast('没有待补齐的可用资料','info');return;}
+            const settings=getSettings(),batch={};
+            if(!settings.embeddingEndpoint||!settings.embeddingModel)throw Error('请先配置向量端点和模型');
+            const counts=collections.map(g=>g.label+' '+g.entries.length).join('、');
+            const chars=collections.flatMap(g=>g.entries).reduce((n,r)=>n+buildEmbeddingText(r).length,0);
+            if(!confirm('向 '+settings.embeddingEndpoint+' 的 '+settings.embeddingModel+' 补算缺失或失效向量？\n'+counts+'\n最多 '+total+' 次，约 '+chars+' 字符，费用依服务商计费。')){
+                showToast('已取消，未发送资料','info');return;
+            }
             const totalResult = { total: 0, updated: 0, failed: 0 };
             for (const group of collections) {
+                verify();
+                if(!group.entries.length)continue;
                 const result = await embedExistingMemories(chatId, group.entries, (done, total) => {
+                    if(btn)btn.textContent=group.label+' '+done+' / '+total;
                     if (done % 10 === 0) console.log(`[BB-Memory] Reindex ${group.label}: ${done}/${total}`);
-                }, group.key);
+                }, group.key,batch);
                 totalResult.total += result.total;
                 totalResult.updated += result.updated;
                 totalResult.failed += result.failed;
@@ -4792,7 +4821,7 @@ async function handleFloatingMenuAction(action) {
 async function init() {
     try { await initializeUserStorage(); watchUserSession(); }
     catch (error) { showToast(error.message, 'error'); _bbInitCalled = false; return; }
-    console.log('[BB-Memory] v9.6.3 初始化开始...');
+    console.log('[BB-Memory] v9.6.4 初始化开始...');
 
     // 确保默认设置
     getSettings();
@@ -4990,7 +5019,7 @@ async function init() {
         refreshExtractionFloorStatus();
     }, 500);
 
-    console.log('[BB-Memory] v9.6.3 初始化完成');
+    console.log('[BB-Memory] v9.6.4 初始化完成');
 }
 
 // v6.1: MutationObserver 监听 .mes 删除事件 → 自动清理关联记忆

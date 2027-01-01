@@ -29,7 +29,7 @@ import {
     fillPromptTemplate,
     getPromptTemplate,
 } from './prompt-templates.js';
-import { hydrateCollectionEmbeddings } from './vector-store.js';
+import { hydrateCollectionEmbeddings, buildEmbeddingText } from './vector-store.js';
 import { normalizeAliases } from './dedup-engine.js';
 import { getCharacterWorldRealWorldRef } from './character-settings.js';
 import { buildExtractionContext, formatExtractionContext } from './extraction-context.js';
@@ -587,22 +587,7 @@ export async function testApiConnection(endpoint, apiKey, model) {
 
 let _lastEmbeddingErrorTime = 0;
 async function embedMemoryEntry(mem,batch) {
-    const tags = (mem.tags || []).map(t => typeof t === 'string' ? t : t.name).filter(Boolean).join(' ');
-    const threadEntries = Array.isArray(mem.entries)
-        ? mem.entries.map(e => [e.period || e.storyTime || e.time, e.event || e.title || e.summary || e.note, e.status].filter(Boolean).join(' ')).join('\n')
-        : '';
-    const relations = Array.isArray(mem.relationships)
-        ? mem.relationships.map(r => [r.name, r.type, r.attitude].filter(Boolean).join(' ')).join('\n')
-        : '';
-    const edges = Array.isArray(mem.edges)
-        ? mem.edges.map(e => [e.toName || e.toId || e.to, e.distance, e.pathType || e.type, e.difficulty].filter(Boolean).join(' ')).join('\n')
-        : '';
-    const text = [
-        mem.title, mem.name, mem.summary, mem.content, mem.description,
-        mem.event, mem.significance, mem.role, mem.personality,
-        mem.location, mem.region, mem.subject, mem.target, threadEntries,
-        relations, edges, tags,
-    ].filter(Boolean).join('\n');
+    const text = buildEmbeddingText(mem);
     if (!text) return null;
     try {
         return await callEmbeddingApi(text, 8000,batch);
@@ -2578,8 +2563,14 @@ export async function embedExistingMemories(chatIdOrMemories, memoriesOrProgress
     let done = 0;
     let updated = 0;
     let failed = 0;
+    const sourceGuard=chatId?watchSource(chatId):()=>{};
+    const identity=()=>{const s=getSettings();return [s.embeddingEndpoint,s.embeddingModel,s.embeddingApiKey,s.embeddingEnabled];};
+    const original=identity();
+    if(!batch.checkEmbeddingConfig)batch.checkEmbeddingConfig=()=>{
+        if(identity().some((value,i)=>value!==original[i]))throw Error('向量设置已变化，请重新确认补算范围');
+    };
+    const verify=()=>{sourceGuard();batch.checkEmbeddingConfig();};
     if (chatId) await hydrateCollectionEmbeddings(chatId, memories);
-    const verify=chatId?watchSource(chatId):()=>{};
     for (const mem of memories) {
         verify();
         if(batch.stopped){failed+=memories.length-done;break;}

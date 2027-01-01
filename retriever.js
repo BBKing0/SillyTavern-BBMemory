@@ -439,6 +439,7 @@ function entryTextMatches(entry, queryText, fields = [], queryEmbedding = null, 
 // ═══════════════════════════════════════════════════════════
 
 function cosineSimilarity(a, b) {
+    if(!a?.length||a.length!==b?.length)return 0;
     let dot = 0, normA = 0, normB = 0;
     for (let i = 0; i < a.length; i++) {
         dot += a[i] * b[i];
@@ -1251,7 +1252,7 @@ function allocateBudgetSections(sections, settings, tokenBudget) {
     }
 
     const renderedSections = [];
-    const selectedItems = [];
+    const selectedItems = [],excluded=[];
     const truncated = [];
 
     sections.forEach((section, sectionIndex) => {
@@ -1266,6 +1267,9 @@ function allocateBudgetSections(sections, settings, tokenBudget) {
             selectedItems.push(...selected);
         }
         if (selected.length < section.items.length) {
+            section.items.forEach((item,i)=>{
+                if(!selectedKeys.has(sectionIndex+':'+i))excluded.push({pillar:item.collection||section.key,id:item.id||item.ids?.join(',')||'',tokens:item.tokens,reason:'预算裁剪'});
+            });
             truncated.push(`${section.label}(${selected.length}/${section.items.length})`);
         }
         if (selected.length && section.extraTruncated) {
@@ -1273,7 +1277,7 @@ function allocateBudgetSections(sections, settings, tokenBudget) {
         }
     });
 
-    return { renderedSections, selectedItems, tokenEstimate, truncated, budgetMode: mode };
+    return { renderedSections, selectedItems, excluded, tokenEstimate, truncated, budgetMode: mode };
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1661,6 +1665,7 @@ export async function buildMemoryInjectionPrompt({ npcProfiles, items, milestone
     const allocation = allocateBudgetSections(budgetSections, activeSettings, tokenBudget);
     const text = allocation.renderedSections.join('\n\n');
     const stats = buildInjectionStats(allocation.selectedItems);
+    stats.excluded=allocation.excluded;
     stats.fragments=traceFragments(allocation.selectedItems,realtime.lines);
     const titles=rows=>Object.fromEntries((rows||[]).map(r=>[r.id,r.name||r.label||r.title||r.note||r.text||r.type]));
     stats.titles={realtime:titles(realtimeEntries),map:titles(Object.values(mapData?.locations||{})),clue:titles(clueBoard?.nodes),connection:titles(clueBoard?.connections)};

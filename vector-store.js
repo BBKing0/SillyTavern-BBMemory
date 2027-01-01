@@ -1,3 +1,5 @@
+import {stableHash,buildEmbeddingText,encodeVectorF16,decodeVectorRecord,inspectVector,validVector,vectorTextVersion} from './vector-rules.js';
+export {stableHash,buildEmbeddingText,encodeVectorF16,decodeVectorRecord} from './vector-rules.js';
 import { getUserLocalForage } from './user-storage.js';
 /**
  * vector-store.js — compressed embedding storage for BB-Memory v9.3.3.
@@ -36,16 +38,6 @@ export function getVectorScope(chatId = '') {
     return `chat:${chatId || ctx?.chatId || 'global'}`;
 }
 
-export function stableHash(text) {
-    let h = 2166136261;
-    const s = String(text || '');
-    for (let i = 0; i < s.length; i++) {
-        h ^= s.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-    }
-    return (h >>> 0).toString(36);
-}
-
 function bankKey(scope) {
     return VECTOR_BANK_PREFIX + stableHash(normalizeScopeText(scope));
 }
@@ -53,25 +45,6 @@ function bankKey(scope) {
 function clonePlain(value) {
     if (!value || typeof value !== 'object') return value;
     try { return JSON.parse(JSON.stringify(value)); } catch { return Array.isArray(value) ? [...value] : { ...value }; }
-}
-
-export function buildEmbeddingText(entry = {}) {
-    const tags = (entry.tags || []).map(t => typeof t === 'string' ? t : t?.name).filter(Boolean).join(' ');
-    const threadEntries = Array.isArray(entry.entries)
-        ? entry.entries.map(e => [e.period || e.storyTime || e.time, e.event || e.title || e.summary || e.note, e.status].filter(Boolean).join(' ')).join('\n')
-        : '';
-    const relations = Array.isArray(entry.relationships)
-        ? entry.relationships.map(r => [r.name || r.n, r.type || r.r, r.attitude || r.a].filter(Boolean).join(' ')).join('\n')
-        : '';
-    const edges = Array.isArray(entry.edges)
-        ? entry.edges.map(e => [e.toName || e.toId || e.to, e.distance, e.pathType || e.type, e.difficulty].filter(Boolean).join(' ')).join('\n')
-        : '';
-    return [
-        entry.title, entry.name, entry.summary, entry.content, entry.description,
-        entry.event, entry.significance, entry.role, entry.personality,
-        entry.location, entry.region, entry.subject, entry.target,
-        threadEntries, relations, edges, tags,
-    ].filter(Boolean).join('\n').slice(0, 1200);
 }
 
 function currentEmbeddingModel() {
@@ -84,72 +57,6 @@ function normalizeModel(model) {
 
 export function makeVectorId(model, dims, textHash) {
     return 'vec_' + stableHash(`${normalizeModel(model)}|${Number(dims) || 0}|${String(textHash || '')}`);
-}
-
-function floatToHalf(value) {
-    if (Number.isNaN(value)) return 0x7e00;
-    if (value === Infinity) return 0x7c00;
-    if (value === -Infinity) return 0xfc00;
-    const sign = value < 0 ? 1 : 0;
-    let val = Math.abs(Number(value) || 0);
-    if (val === 0) return sign << 15;
-    if (val >= 65504) return (sign << 15) | 0x7bff;
-    if (val < 6.103515625e-5) return (sign << 15) | Math.round(val / 5.960464477539063e-8);
-    const exp = Math.floor(Math.log2(val));
-    const mant = val / Math.pow(2, exp) - 1;
-    let halfExp = exp + 15;
-    let halfMant = Math.round(mant * 1024);
-    if (halfMant === 1024) {
-        halfMant = 0;
-        halfExp += 1;
-    }
-    if (halfExp >= 31) return (sign << 15) | 0x7bff;
-    return (sign << 15) | (halfExp << 10) | (halfMant & 0x03ff);
-}
-
-function halfToFloat(half) {
-    const sign = (half & 0x8000) ? -1 : 1;
-    const exp = (half >> 10) & 0x1f;
-    const mant = half & 0x03ff;
-    if (exp === 0) return sign * mant * Math.pow(2, -24);
-    if (exp === 31) return mant ? NaN : sign * Infinity;
-    return sign * (1 + mant / 1024) * Math.pow(2, exp - 15);
-}
-
-function bytesToBase64(bytes) {
-    let binary = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-    }
-    return btoa(binary);
-}
-
-function base64ToBytes(base64) {
-    const binary = atob(String(base64 || ''));
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-}
-
-export function encodeVectorF16(vector) {
-    const bytes = new Uint8Array(vector.length * 2);
-    const view = new DataView(bytes.buffer);
-    vector.forEach((value, index) => view.setUint16(index * 2, floatToHalf(value), true));
-    return bytesToBase64(bytes);
-}
-
-export function decodeVectorRecord(record) {
-    if (!record) return null;
-    if (Array.isArray(record.embedding)) return record.embedding;
-    if (record.encoding !== VECTOR_ENCODING || !record.vector) return null;
-    const bytes = base64ToBytes(record.vector);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const out = [];
-    for (let offset = 0; offset + 1 < bytes.byteLength; offset += 2) {
-        out.push(halfToFloat(view.getUint16(offset, true)));
-    }
-    return out;
 }
 
 function makeEmptyBank(scope) {
@@ -186,8 +93,22 @@ async function saveVectorBank(chatId, bank) {
     return true;
 }
 
-export async function storeVectorForEntry(chatId, entry, embedding, options = {}) {
-    if (!Array.isArray(embedding) || !embedding.length) return null;
+// Serialize read/modify/write of the shared bank across all pillars in this tab.
+let pendingWrite=Promise.resolve();
+function writeBank(chatId,fn){
+    const scope=getVectorScope(chatId);
+    const job=pendingWrite.then(()=>{
+        if(scope!==getVectorScope(chatId))throw Error('向量库已切换');
+        return fn();
+    });
+    pendingWrite=job.catch(()=>{});
+    return job;
+}
+export function storeVectorForEntry(chatId,entry,embedding,options={}){
+    return writeBank(chatId,()=>storeOne(chatId,entry,embedding,options));
+}
+async function storeOne(chatId, entry, embedding, options) {
+    if (!validVector(embedding)) return null;
     const embeddingText = buildEmbeddingText(entry);
     const textHash = options.textHash || stableHash(embeddingText || JSON.stringify(embedding.slice(0, 32)));
     const model = normalizeModel(options.model);
@@ -196,28 +117,36 @@ export async function storeVectorForEntry(chatId, entry, embedding, options = {}
     const now = Date.now();
     const bank = await getVectorBank(chatId);
     const previous = bank.records[id];
+    const version=embeddingText&&textHash===stableHash(embeddingText)?{textVersion:vectorTextVersion}:{};
+    const ref={id,dims,model,textHash,...version};
     bank.records[id] = {
         id,
         dims,
         model,
         textHash,
         encoding: VECTOR_ENCODING,
-        vector: previous?.vector || encodeVectorF16(embedding),
+        ...version,
+        vector: previous?.textVersion&&inspectVector({...entry,embeddingRef:ref},previous).vector ? previous.vector : encodeVectorF16(embedding),
         createdAt: previous?.createdAt || now,
         updatedAt: now,
     };
     await saveVectorBank(chatId, bank);
-    return { id, dims, model, textHash };
+    return ref;
 }
 
 export async function convertEntryEmbeddingToRef(chatId, entry, options = {}) {
     if (!entry || typeof entry !== 'object') return entry;
     if (Array.isArray(entry.embedding) && entry.embedding.length) {
+        // Hydration is read-only. Never relabel a cached legacy vector as freshly computed.
+        if(hydrated.get(entry.embedding)===entry.embeddingRef?.id&&entry.embeddingRef?.id){
+            delete entry.embedding;
+            return entry;
+        }
         const ref = await storeVectorForEntry(chatId, entry, entry.embedding, options);
         if (ref) entry.embeddingRef = ref;
     } else if (entry.embeddingRef && typeof entry.embeddingRef === 'object') {
         entry.embeddingRef = {
-            id: entry.embeddingRef.id,
+            ...entry.embeddingRef,
             dims: entry.embeddingRef.dims,
             model: entry.embeddingRef.model || normalizeModel(options.model),
             textHash: entry.embeddingRef.textHash || stableHash(buildEmbeddingText(entry)),
@@ -254,14 +183,15 @@ export async function normalizeDataEmbeddingsToRefs(chatId, data, options = {}) 
     return normalized;
 }
 
+const hydrated=new WeakMap();
 export async function hydrateEntryEmbedding(chatId, entry) {
     if (!entry || typeof entry !== 'object') return entry;
     if (Array.isArray(entry.embedding) && entry.embedding.length) return entry;
     const ref = entry.embeddingRef;
     if (!ref?.id) return entry;
     const bank = await getVectorBank(chatId);
-    const vector = decodeVectorRecord(bank.records?.[ref.id]);
-    if (vector) entry.embedding = vector;
+    const {vector} = inspectVector(entry,bank.records?.[ref.id],getSettingsSafe().embeddingModel);
+    if (vector){entry.embedding=vector;hydrated.set(vector,ref.id);}
     return entry;
 }
 
@@ -272,8 +202,8 @@ export async function hydrateCollectionEmbeddings(chatId, entries) {
         if (!entry || Array.isArray(entry.embedding)) continue;
         const ref = entry.embeddingRef;
         if (!ref?.id) continue;
-        const vector = decodeVectorRecord(bank.records?.[ref.id]);
-        if (vector) entry.embedding = vector;
+        const {vector} = inspectVector(entry,bank.records?.[ref.id],getSettingsSafe().embeddingModel);
+        if (vector){entry.embedding=vector;hydrated.set(vector,ref.id);}
     }
     return entries;
 }
@@ -303,25 +233,38 @@ export function collectEmbeddingRefs(data) {
 
 export async function buildVectorPack(chatId, data, options = {}) {
     const bank = await getVectorBank(chatId);
-    const refs = collectEmbeddingRefs(data);
-    const records = [];
-    for (const id of refs.keys()) {
-        const record = bank.records?.[id];
-        if (record) records.push(clonePlain(record));
+    const refs=collectEmbeddingRefs(data),included=new Map(),model=getSettingsSafe().embeddingModel;
+    let usableCount=0,entryCount=0,linkedCount=0;
+    for(const group of ['npc','items','milestones','timeline','memories','map']){
+        for(const row of group==='map'?Object.values(data.map?.locations||{}):data[group]||[]){
+            entryCount++;
+            const id=row.embeddingRef?.id;
+            if(!id)continue;
+            linkedCount++;
+            const record=bank.records?.[id];
+            if(!inspectVector(row,record).vector)continue;
+            included.set(id,record);
+            if(!model||record.model===model)usableCount++;
+        }
     }
+    const records=[...included.values()].map(clonePlain);
     return {
         schema: VECTOR_SCHEMA,
         encoding: VECTOR_ENCODING,
         sourceSlot: options.sourceSlot || '',
         model: records[0]?.model || currentEmbeddingModel(),
         dims: records[0]?.dims || 0,
+        entryCount,linkedCount,usableCount,referenceCount:refs.size, missingCount:refs.size-records.length,
         recordCount: records.length,
         createdAt: Date.now(),
         records,
     };
 }
 
-export async function importVectorPack(chatId, vectorPack) {
+export function importVectorPack(chatId,vectorPack){
+    return writeBank(chatId,()=>importRecords(chatId,vectorPack));
+}
+async function importRecords(chatId, vectorPack) {
     if (!vectorPack || typeof vectorPack !== 'object') return { imported: 0, skipped: 0 };
     const records = Array.isArray(vectorPack.records) ? vectorPack.records : [];
     const bank = await getVectorBank(chatId);
@@ -347,8 +290,19 @@ export async function importVectorPack(chatId, vectorPack) {
                 updatedAt: Date.now(),
             };
         }
-        if (!record) { skipped++; continue; }
+        if (!record || typeof record.id!=='string'||['__proto__','constructor','prototype'].includes(record.id)) { skipped++; continue; }
+        let decoded;
+        try{decoded=decodeVectorRecord(record);}catch{skipped++;continue;}
+        if(!validVector(decoded)||record.dims!=null&&record.dims!==decoded.length){skipped++;continue;}
+        record.dims=decoded.length;
+        record.model=normalizeModel(record.model||vectorPack.model);
+        const old=bank.records[record.id];
+        if(old){
+            if(old.model!==record.model||old.dims!==record.dims||(old.textHash||'')!==(record.textHash||'')){skipped++;continue;}
+            try{if(validVector(decodeVectorRecord(old))){skipped++;continue;}}catch{ /* repair damaged data */ }
+        }
         bank.records[record.id] = {
+            ...(record.textVersion?{textVersion:record.textVersion}:{}),
             id: record.id,
             dims: record.dims,
             model: normalizeModel(record.model || vectorPack.model),

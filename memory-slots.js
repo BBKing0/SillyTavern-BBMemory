@@ -15,7 +15,7 @@ import { getUserLocalForage } from './user-storage.js';
 
 import { getSettings, updateSettings, saveChatMetadata as saveChatMeta } from './memory-store.js';
 import {
-    buildVectorPack,
+    buildVectorPack, buildEmbeddingText,
     countEmbeddingRefs, hydrateCollectionEmbeddings,
     importVectorPack,
     normalizeDataEmbeddingsToRefs,
@@ -831,7 +831,7 @@ export async function exportSlot(charId, slotName) {
     for(const k of missingGroups(raw))delete cleanData[k];
     const vectorPack = await buildVectorPack('', cleanData, { sourceSlot: slotName });
     const archive = {
-        version: '9.6.3',
+        version: '9.6.4',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         source: 'slot',
@@ -1068,7 +1068,7 @@ export async function pushSlotVectorsToCloud(charId, slotName) {
     await normalizeDataEmbeddingsToRefs('', normalized);
     const vectorPack = await buildVectorPack('', normalized, { sourceSlot: name });
     const payload = {
-        version: '9.6.3',
+        version: '9.6.4',
         schema: 'bb-memory-cloud-vector-slot-v1',
         charId,
         slotName: name,
@@ -1104,6 +1104,8 @@ export async function scheduleSlotReembed(chatId,scope=null) {
         const s = ctx?.extensionSettings?.bb_memory || {};
         if (!s.embeddingEnabled || !s.embeddingEndpoint) return;
 
+        const {watchSource}=await import('./extraction-safety.js');
+        const verify=watchSource(chatId);
         const data = await readAllPillarData(chatId);
         const pillars = [
             { key: 'npc', entries: data.npc, collection: 'npc', label: 'NPC' },
@@ -1118,11 +1120,13 @@ export async function scheduleSlotReembed(chatId,scope=null) {
         for(const p of targets)await hydrateCollectionEmbeddings(chatId,p.entries);
         const needs = targets.map(p => ({
             ...p,
-            missing: p.entries.filter(e => e && !e.embedding && (!scope||scope[p.key].has(e.id))),
+            missing: p.entries.filter(e => e && !e.embedding && e.allowInjection!==false && e.injectionDisplay?.mode!=='off' && buildEmbeddingText(e) && (!scope||scope[p.key].has(e.id))),
         }));
         const total = needs.reduce((sum, n) => sum + n.missing.length, 0);
         if (total === 0) return;
-        if(!globalThis.confirm?.('有 '+total+' 条资料缺少可用向量。现在调用向量 API 补全吗？取消后可在管理器手动处理。'))return;
+        verify();
+        const chars=needs.flatMap(n=>n.missing).reduce((n,e)=>n+buildEmbeddingText(e).length,0);
+        if(!globalThis.confirm?.('有 '+total+' 条资料缺少可用向量。向 '+s.embeddingEndpoint+' 的 '+s.embeddingModel+' 发送约 '+chars+' 字符补全吗？取消后可手动处理。'))return;
         const batch={};
         console.log(`[BB-Memory] 后台补向量：共 ${total} 条需要向量化`);
 
@@ -1134,6 +1138,7 @@ export async function scheduleSlotReembed(chatId,scope=null) {
                 const ag = await import('./auto-generator.js');
                 for (const n of needs) {
                     if (n.missing.length === 0) continue;
+                    verify();
                     const result = await ag.embedExistingMemories(chatId, n.missing, null, n.collection,batch);
                     done += result.updated || 0;
                     failed += result.failed || 0;

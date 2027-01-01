@@ -47,7 +47,7 @@ export function commitLibrary(chat,prev,next,{restore=false,undo=true,verify=wat
         const fresh=referenceErrors(next).filter(x=>!oldErrors.has(x));
         if(fresh.length)throw Error('缺失关联，请先补齐依赖：'+fresh.slice(0,3).join('、'));
         for(const k of keys)if(!same(await lf.getItem(libraryKeys[k]+chat),prev[k]??null))throw Error('资料已变化，请刷新 '+k);
-        const journal={changes,at:Date.now(),source:librarySource(chat)};
+        const journal={changes,restore,at:Date.now(),source:librarySource(chat)};
         await lf.setItem(journalKey(chat),journal);
         const written={};
         try {
@@ -77,7 +77,7 @@ export async function undoLibrary(chat) {
         if(semantic(prev[k])!==semantic(after))throw Error('导入后 '+k+' 已变化，撤销会覆盖新内容');
         next[k]=before??emptyGroup(k);
     }
-    await commitLibrary(chat,prev,next,{undo:false});
+    await commitLibrary(chat,prev,next,{undo:false,restore:last.restore===true});
     await lf.removeItem(undoKey(chat));
     scheduleAutoBackup(chat);
 }
