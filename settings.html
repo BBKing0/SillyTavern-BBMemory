@@ -1,7 +1,7 @@
 <div class="bb-memory-settings" id="bb_memory_root">
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>BB-Memory v9.6.5</b>
+            <b>BB-Memory v9.6.6</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
@@ -352,6 +352,12 @@
                     </label>
 
                     <div class="bb-mem-sidebar-section">
+                        <label class="checkbox_label"><input id="bb_studio_stats" type="checkbox"> 记录 Studio 近期注入与预算裁剪</label>
+                        <small class="bb-mem-hint">仅统计启用后有记录的回复。随管理器存档导出条目 ID，不附聊天正文。</small>
+                        <label for="bb_studio_window">最多导出最近多少轮</label>
+                        <input id="bb_studio_window" type="number" min="1" max="1000" value="100" class="bb-input">
+                        <label class="checkbox_label"><input id="bb_story_biography" type="checkbox"> 命中人物时带入小传</label>
+                        <small class="bb-mem-hint">仅全局剧情或精简召回生效。先核对已有小传中是否包含不宜公开的内容，长度受实体详情上限约束。</small>
                         <label for="bb_story_mode">故事线召回</label>
                         <select id="bb_story_mode" class="bb-input">
                             <option value="legacy">原配置</option><option value="global">全局剧情 · 各线保留索引</option><option value="focused">精简召回 · 优先相关分线</option>

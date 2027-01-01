@@ -216,7 +216,7 @@ export function validateLinks(data){
         }
     }
 }
-function checkShape(k,r){
+export function checkShape(k,r){
     if(k==='timeline'&&(typeof r.name!=='string'||!r.name.trim()||!Array.isArray(r.entries)))throw Error('时间线需要名称和节点数组');
     const lock=r.manualLock;
     if(lock&&((lock.all!=null&&typeof lock.all!=='boolean')||(lock.fields||[]).some(f=>typeof f!=='string')||

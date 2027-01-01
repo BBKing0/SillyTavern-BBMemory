@@ -1,3 +1,4 @@
+import {slotOf} from './extraction-safety.js';
 /** Injection records are attached to the user message that requested generation. */
 import { getSettings, getMemories, getNpcProfiles, getItems, getMilestones, getTimeline } from './memory-store.js';
 import { cyrb53Hash } from './message-state.js';
@@ -23,6 +24,13 @@ export function captureInjectionContext(chatId, userMessage, entriesByPillar = {
     }
     const record = { chatId: String(chatId), userMessageHash: cyrb53Hash(String(userMessage.mes || '')),
         entriesByPillar: ids, capturedAt: Date.now(), generationType: String(options.generationType || '') };
+    if(options.studioStats){
+        const stats=options.studioStats;
+        const keys=items=>[...new Set((items||[]).flatMap(x=>x.refs?.length?x.refs:[x])
+            .filter(x=>x.id&&x.pillar).map(x=>(x.pillar==='schedule'?'realtime':x.pillar)+'/'+x.id))];
+        record.studioFrame={slot:slotOf(chatId),
+            sent:keys(stats.fragments),cut:keys(stats.excluded)};
+    }
     userMessage.extra ||= {};
     userMessage.extra.bbMemoryInjectionContext = record;
     userMessage._bbmem_injectionContext = record;
@@ -169,4 +177,20 @@ export function formatExtractionContext(context) {
         entries[pillar]=[...visible.values()].map(publicValue);
     }
     return JSON.stringify({recentMemoryIds:context.recentMemoryIds,entries});
+}
+
+// Count only verified responses on the selected swipe. Never infer windows from lifetime counters.
+export function recentInjections(chatId,chat,windowSize){
+    const frames=[],slot=slotOf(chatId),limit=Math.min(1000,Math.max(1,Math.floor(Number(windowSize)||100)));
+    let user;
+    for(const msg of chat||[]){
+        if(msg.is_user){user=msg;continue;}
+        const r=msg.extra?.bbMemoryInjectionBySwipe?.[String(msg.swipe_id??0)];
+        if(!user||!r?.studioFrame||r.chatId!==String(chatId)||r.studioFrame.slot!==slot||
+            r.userMessageHash!==cyrb53Hash(String(user.mes||''))||r.responseHash!==cyrb53Hash(String(msg.mes||'')))continue;
+        const ids=v=>Array.isArray(v)?v.filter(x=>typeof x==='string'):[];
+        frames.push({sent:ids(r.studioFrame.sent),cut:ids(r.studioFrame.cut)});
+        user=null;
+    }
+    return frames.slice(-limit);
 }

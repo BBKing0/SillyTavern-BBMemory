@@ -1,3 +1,4 @@
+import {relaySchema,previewRelay} from './studio-transfer.js';
 import { inspectVector, vectorReference, buildEmbeddingText } from './vector-rules.js';
 import { fullSchema, partialSchema, patchSchema, structureSchema, previewStructured, parseFile, previewChanges, validateLinks, validateGroup } from './studio-format.js';
 import { groups, rowsOf, same, checkCollection, referenceErrors } from './protection.js';
@@ -129,6 +130,20 @@ async function importStandaloneVectors(chat,file,verify){
 
 export async function importWithPreview(chat,text){
     const verify=watchSource(chat),file=parseFile(text);
+    if(file?.schema===relaySchema){
+        const prev=await readLibrary(chat);
+        verify();
+        const {next,applied,locks}=previewRelay(prev,librarySource(chat),file);
+        const info=['来源 '+file.origin.chatId+' → '+chat,'保留锁与关联，不接续旧楼层、统计和实时场景。',...locks,...applied];
+        if(await ask('新聊天接续 · '+applied.length+' 条',info.join('\n'),{apply:'确认接续到空白资料库'})!=='apply')return null;
+        verify();
+        const latest=await readLibrary(chat);
+        if(!same(prev,latest))throw Error('预览后目标资料已变化，请重新核验');
+        // The verified empty target has no pre-existing locks. Restore semantics also
+        // let undo remove the imported locks if the journal still matches.
+        await commitLibrary(chat,prev,next,{verify,restore:true});
+        return applied.length;
+    }
     if(file?.schema===fullSchema&&!file.data&&file.records)return importStandaloneVectors(chat,file,verify);
     if(!file?.schema){
         if(!Array.isArray(file)&&!groups.some(k=>Array.isArray(file?.[k])))throw Error('无法识别的旧存档');

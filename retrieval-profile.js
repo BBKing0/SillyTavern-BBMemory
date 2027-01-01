@@ -1,5 +1,5 @@
 // This allowlist is the entire boundary of the portable profile. Never export API settings.
-const profileFields = `storyMode storyDepth storyMonths storyReviewThreshold tokenBudget tokenBudgetMode maxResults minScoreThreshold floorRecentWindow
+const profileFields = `storyMode storyBiographyEnabled storyDepth storyMonths storyReviewThreshold tokenBudget tokenBudgetMode maxResults minScoreThreshold floorRecentWindow
 eternalInjectionMode eternalUnmatchedMode eternalMatchThreshold dailyMemoryScoreMultiplier dailyMemoryFullSimilarity
 npcInjectionMax itemInjectionMax entityDetailInjectionMaxChars itemResidentHitCountThreshold
 itemFallbackInjectionProbability itemFallbackInjectionMax timelineEndedMax milestoneVectorMax mapInjectionMax mapFallbackInjectionMax

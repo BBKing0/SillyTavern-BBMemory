@@ -876,6 +876,7 @@ function formatNpcLine(npc) {
     const detail = cleanMergedField([
         npc.indexCard,
         npc.status ? `当前状态：${npc.status}` : '',
+        getSettings().storyBiographyEnabled && story.enabled(getSettings()) && typeof npc.biography==='string' && npc.biography ? `人物史：${npc.biography}` : '',
         npc.personality ? `性格：${npc.personality}` : '',
         npc.appearance ? `外貌：${npc.appearance}` : '',
         notes,
@@ -1291,7 +1292,10 @@ function allocateBudgetSections(sections, settings, tokenBudget) {
         }
         if (selected.length < section.items.length) {
             section.items.forEach((item,i)=>{
-                if(!selectedKeys.has(sectionIndex+':'+i))excluded.push({pillar:item.collection||section.key,id:item.id||item.ids?.join(',')||'',tokens:item.tokens,reason:'预算裁剪'});
+                if(selectedKeys.has(sectionIndex+':'+i))return;
+                const refs=item.refs?.length?item.refs:item.ids?.map(id=>({pillar:item.collection,id}));
+                excluded.push({pillar:item.collection||section.key,id:item.id||item.ids?.join(',')||'',
+                    ...(refs?.length?{refs}:{}),tokens:item.tokens,reason:'预算裁剪'});
             });
             truncated.push(`${section.label}(${selected.length}/${section.items.length})`);
         }

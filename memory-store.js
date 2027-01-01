@@ -241,6 +241,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     healthCheckClueStaleDays: 14,          // 线索板多久未更新时提醒
     // 时间线总结
     storyMode: 'legacy',
+    storyBiographyEnabled: false,
+    studioStatsEnabled: false,
+    studioStatsWindow: 100,
     storyRelatedSummary: false,
     storyDepth: 3,
     storyMonths: '',
@@ -1799,7 +1802,7 @@ export async function clearAllData(chatId,{localOnly=false}={}) {
     const ctx = getContext();
     if (!ctx.chatMetadata) ctx.chatMetadata = {};
     ctx.chatMetadata[BACKUP_METADATA_KEY] = JSON.stringify({
-        version: '9.6.5',
+        version: '9.6.6',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2181,7 +2184,7 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         realtime,
     };
     const backup = {
-        version: '9.6.5',
+        version: '9.6.6',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2382,7 +2385,7 @@ async function restoreClueBoardBackup(chatId, backupBoard, idMaps = {}) {
 
 async function restoreBackupPayload(chatId, backup) {
     if (!backup || typeof backup !== 'object') return { restored: 0, skipped: 0, merged: 0 };
-    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5'].includes(backup.version)&&backup.data){
+    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5','9.6.6'].includes(backup.version)&&backup.data){
         const {readLibrary,commitLibrary}=await import('./library-ops.js');
         const {previewArchive}=await import('./studio-import.js');
         const {watchSource}=await import('./extraction-safety.js');
@@ -3005,8 +3008,11 @@ export async function exportMemories(chatId) {
     const data = { npc, items, milestones, timeline, memories, map, clueBoard, realtime };
     await normalizeDataEmbeddingsToRefs(chatId, data);
     const vectorPack = await buildVectorPack(chatId, data);
+    const settings=getSettings();
+    const recentInjections=settings.studioStatsEnabled?(await import('./extraction-context.js')).recentInjections(chatId,getContext().chat,settings.studioStatsWindow):null;
     return JSON.stringify({
-        version: '9.6.5',
+        ...(recentInjections?{recentInjections}:{}),
+        version: '9.6.6',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         origin:(await import('./library-ops.js')).librarySource(chatId),
