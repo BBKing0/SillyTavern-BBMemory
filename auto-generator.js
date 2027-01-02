@@ -34,8 +34,8 @@ import { hydrateCollectionEmbeddings, buildEmbeddingText } from './vector-store.
 import { normalizeAliases } from './dedup-engine.js';
 import { getCharacterWorldRealWorldRef } from './character-settings.js';
 import { buildExtractionContext, formatExtractionContext } from './extraction-context.js';
-import { sourceVersion, parseEnvelope, watchSource, readQueue, changeQueue, rowVersion, saveIssue, removeIssue } from './extraction-safety.js';
-import { processExtractionUpdates, serializeExtractionWrite } from './extraction-updates.js';
+import { slotOf, sourceVersion, parseEnvelope, watchSource, readQueue, changeQueue, rowVersion, saveIssue, storeIssue, removeIssue } from './extraction-safety.js';
+import { extractionOrigin, processExtractionUpdates, serializeExtractionWrite } from './extraction-updates.js';
 
 // Existing records can only change through validated AI ops.
 async function saveNewEntity(chatId, pillar, incoming, sourceInfo = {}, stage) {
@@ -695,7 +695,7 @@ export function clearLastExtractFailedFloor() {
 
 // v5 兼容：待审核候选记忆（active 模式用）
 export async function getPendingAutoCandidates(chatId=getChatId()) {
-    return (await readQueue(chatId)).candidates;
+    return (await readQueue(chatId)).candidates.filter(c=>!c.slot||c.slot===slotOf(chatId));
 }
 export function clearPendingAutoCandidates(chatId, rows) {
     const ids = new Set(rows.map(c=>c.id));
@@ -706,10 +706,9 @@ async function queueCandidates(chatId,ex,candidates) {
     if(version!==rowVersion(chatId,ex)) throw Error('来源已变化，停止审核写入');
     await changeQueue(chatId,q=>{
         q.candidates=q.candidates.filter(c=>c._version!==version);
-        q.candidates.push(...candidates.map(c=>({...c,_version:version,_user:ex.userIndex})));
-    });
-    globalThis.bbMemoryShowToast?.(candidates.length+' 条候选已保存到提取待办','info');
-    globalThis.bbMemoryCandidatesReady?.(chatId);
+        q.candidates.push(...candidates.map(c=>({...c,slot:slotOf(chatId),origin:ex.origin,_version:version,_user:ex.userIndex})));
+    },ex.verify);
+    ex.verify?.();
 }
 
 const CANDIDATE_PILLARS = {
@@ -1647,7 +1646,11 @@ async function callMergedExtraction(chatId, userMessage, aiMessage, sourceInfo =
     if(!prompt.includes(payload))extractionContext.entries={};
 
     verify();
-    const responseText = options.repair ?? await callApi(prompt, { isMerged:true,kind:options.mode||'自动提取',batch:options.batch,verify,detail:inputDetail(userMessage+cleanAiMessage(aiMessage),payload.length) });
+    const ex=options.exchange;
+    const origin=extractionOrigin(chatId,[ex?.userIndex,sourceInfo.sourceFloor],options.originalRequestId);
+    if(ex){ex.requestId=origin.requestId;ex.origin=origin;}
+    const responseText = options.repair ?? await callApi(prompt, { isMerged:true,requestId:origin.requestId,kind:options.mode||'自动提取',batch:options.batch,verify,detail:inputDetail(userMessage+cleanAiMessage(aiMessage),payload.length) });
+    if(ex)ex.responseText=responseText;
     verify();
     if (String(getChatId() || '') !== String(chatId)) throw new Error('聊天已切换，本轮提取结果未写入');
     if (responseText && responseText.trim().toUpperCase()==='META_DIALOGUE') {
@@ -1657,6 +1660,7 @@ async function callMergedExtraction(chatId, userMessage, aiMessage, sourceInfo =
     options.verify?.();
     const results = checkedResult(responseText,userMessage.length+aiMessage.length,options.repair!=null);
     story.continueLines(results,extractionContext,settings);
+    results.reviewSource={origin,responseText,verify};
     results.extractionContext = extractionContext;
     return { isMetaDialogue: false, results };
 }
@@ -1710,6 +1714,14 @@ async function saveExtractedLocations(chatId, locations, sourceInfo = {}, stage)
     return created.length;
 }
 
+function reportInbox(chatId,origin,updates,added,review=false){
+    if(!updates.pending&&!updates.failed&&!(review&&added))return;
+    const summary=(review?'新增待审 ':'新增已存 ')+added+' · 已应用变更 '+(updates.applied||0)
+        +' · 变更待审 '+updates.pending+' · 待修复 '+(updates.failed||0);
+    globalThis.bbMemoryRecordActivity?.('info','提取待办',summary);
+    globalThis.bbMemoryInboxNotice?.(chatId,origin,summary);
+}
+
 async function extractMergedStage(chatId, userMessage, aiMessage, sourceInfo, progressContext = {}) {
     try {
         reportProgress('ai', 0, 5, '正在调用 AI 提取记忆...', progressContext);
@@ -1723,7 +1735,7 @@ async function extractMergedStage(chatId, userMessage, aiMessage, sourceInfo, pr
         const hasEmbedding = settings.embeddingEnabled && settings.embeddingEndpoint;
         reportProgress('parse', 1, 5, '正在解析提取结果...', progressContext);
         progressContext.verify?.();
-        const updateResult = await processExtractionUpdates(chatId, results.ops, results.extractionContext);
+        const updateResult = await processExtractionUpdates(chatId, results.ops, results.extractionContext,results.reviewSource);
         return await serializeExtractionWrite(async () => {
         const stage=await prepareInserts(chatId,progressContext.verify);
         reportProgress('save-entities', 2, 5, '正在保存 NPC/物品/里程碑/时间线...', progressContext);
@@ -1759,6 +1771,7 @@ async function extractMergedStage(chatId, userMessage, aiMessage, sourceInfo, pr
         }
         await stage.flush();
         await afterStorySave(chatId,[sourceInfo],updateResult.applyResult?.applied);
+        reportInbox(chatId,results.reviewSource.origin,updateResult,total);
         reportProgress('summarize', 4, 5, '正在汇总结果...', progressContext);
         console.log('[BB-Memory] 合并提取: NPC' + results.npc.length + '/物品' + results.items.length + '/里程碑' + (results.milestones || []).length + '/时间线' + (results.timeline || []).length + '/记忆' + limited.length + ' (保存' + total + '条)');
         reportProgress('done', 5, 5, '提取完成', progressContext);
@@ -1795,7 +1808,8 @@ async function processLatestExchange(chatId) {
     const exchanges=(await getExtractableExchanges()).filter(ex=>{
         ex.version=rowVersion(chatId,ex);
         ex.verify=watchSource(chatId,[ex.userIndex,ex.aiIndex]);
-        return !issues.some(i=>i.part==='main'&&i.version===ex.version);
+        return !issues.some(i=>i.part==='main'&&i.version===ex.version
+            ||i.part==='manual'&&i.mode==='switch'&&i.floor===ex.aiIndex&&sourceVersion(chatId,i.origin.floors)===i.version);
     });
     if (!exchanges.length) return;
 
@@ -1829,7 +1843,7 @@ async function processLatestExchange(chatId) {
                     updateExtractionProgress(taskId, { floor: ex.aiIndex, phase: 'ai', current: 0, text: '正在调用 AI 提取记忆...' });
                     // v9.3.3 实时细节抓取与主提取并行；审核模式下细节仍直接入第五柱（它不进审核队列）
                     const [mergedSettled] = await Promise.allSettled([
-                        callMergedExtraction(chatId, ex.userMessage, ex.aiMessage, { sourceFloor: ex.aiIndex }, {batch:budget,verify:ex.verify}),
+                        callMergedExtraction(chatId, ex.userMessage, ex.aiMessage, { sourceFloor: ex.aiIndex }, {batch:budget,verify:ex.verify,exchange:ex}),
                         runRealtimeExtraction(chatId, ex),
                     ]);
                     if (mergedSettled.status === 'rejected') throw mergedSettled.reason;
@@ -1851,10 +1865,11 @@ async function processLatestExchange(chatId) {
                         sourceMessageHash: cyrb53Hash(ex.aiMessage || ''),
                     };
                     const candidates = buildExtractedCandidates(results, chatId, sourceInfo);
-                    await processExtractionUpdates(chatId, results.ops, results.extractionContext);
+                    const updates=await processExtractionUpdates(chatId, results.ops, results.extractionContext,results.reviewSource);
                     if (candidates.length > 0) {
                         await queueCandidates(chatId,ex,candidates);
                     }
+                    reportInbox(chatId,results.reviewSource.origin,updates,candidates.length,true);
                     succeeded.push(ex);
                     updateExtractionProgress(taskId, { floor: ex.aiIndex, phase: 'done', current: 5, text: '提取完成，等待用户审核' });
                 } catch (e) {
@@ -1881,7 +1896,7 @@ async function processLatestExchange(chatId) {
                     const [mainSettled] = await Promise.allSettled([
                         extractMergedStage(chatId, ex.userMessage, ex.aiMessage, sourceInfo, {
                             taskId,
-                            mode: 'auto', batch:budget, verify:ex.verify,
+                            mode: 'auto', batch:budget, verify:ex.verify, exchange:ex,
                             floors: taskFloors,
                             floor: ex.aiIndex,
                         }),
@@ -2119,9 +2134,11 @@ export async function extractFromContext(chatId, contextText, options = {}) {
     const { onProgress, sourceInfo } = options;
     const results = { npc: 0, items: 0, milestones: 0, timeline: 0, threads: 0, locations: 0, memories: 0 };
     const taskMode = EXTRACTION_MODE_LABELS[options.mode] ? options.mode : 'manual';
-    const taskFloors = normalizeProgressFloors(options.floors || options.floor || sourceInfo?.sourceFloor);
-    const sourceFloors=taskMode==='switch'?[options.floor]:taskFloors;
+    const taskFloors = normalizeProgressFloors(options.floors ?? options.floor ?? sourceInfo?.sourceFloor);
+    const sourceFloors=options.sourceFloors||(taskMode==='switch'?[options.floor]:taskFloors);
     const verify=watchSource(chatId,sourceFloors);
+    const origin=extractionOrigin(chatId,sourceFloors,options.originalRequestId);
+    let responseText;
     const ownsTask = !options.taskId;
     const taskId = options.taskId || beginExtractionProgress({
         mode: taskMode,
@@ -2158,7 +2175,7 @@ export async function extractFromContext(chatId, contextText, options = {}) {
 
     try {
         verify();
-        const responseText = options.repair ?? await callApi(prompt, { isMerged:true,kind:taskMode,batch:options.batch,verify,detail:inputDetail(contextText,payload.length) });
+        responseText = options.repair ?? await callApi(prompt, { isMerged:true,requestId:origin.requestId,kind:taskMode,batch:options.batch,verify,detail:inputDetail(contextText,payload.length) });
         verify();
         if (String(getChatId() || '') !== String(chatId)) throw new Error('聊天已切换，本轮提取结果未写入');
         if (responseText && responseText.trim().toUpperCase()==='META_DIALOGUE') {
@@ -2169,7 +2186,7 @@ export async function extractFromContext(chatId, contextText, options = {}) {
         }
         const parsed = checkedResult(responseText,contextText.length,options.repair!=null);
         story.continueLines(parsed,extractionContext,settings);
-        const updateResult = await processExtractionUpdates(chatId, parsed.ops, extractionContext);
+        const updateResult = await processExtractionUpdates(chatId, parsed.ops, extractionContext,{origin,responseText,verify});
         results.pendingUpdates = updateResult.pending;
         results.appliedUpdates = updateResult.applied;
         const hasEmbedding = settings.embeddingEnabled && settings.embeddingEndpoint;
@@ -2207,20 +2224,19 @@ export async function extractFromContext(chatId, contextText, options = {}) {
         await stage.flush();
         await afterStorySave(chatId,[sourceInfo],updateResult.applyResult?.applied);
         });
+        const added=results.npc+results.items+results.milestones+results.locations+results.timeline+results.memories;
+        reportInbox(chatId,origin,updateResult,added);
         notify('summarize', 4, '正在汇总提取结果...');
         notify('done', 5, '提取完成');
         if (ownsTask) completeExtractionProgress(taskId, results, '提取完成');
     } catch (e) {
         console.warn('[BB-Memory] 合并提取失败:', e.message);
-        if(!e.raw)globalThis.bbShowErrorPopup?.('AI 提取失败',e.message || '未知错误','请检查设置和用量保护');
-        if(e.raw&&!options.repair&&ownsTask&&typeof globalThis.prompt==='function'){
-            const repair=globalThis.prompt(e.message+'。可编辑完整 JSON 并在本地重新校验，取消则保持失败。',e.raw);
-            if(repair!=null){
-                verify();
-                failExtractionProgress(taskId,e);
-                return extractFromContext(chatId,contextText,{...options,repair});
-            }
-        }
+        if(e.raw!=null||responseText!=null){
+            verify();
+            await storeIssue(chatId,{part:'manual',origin,slot:origin.slot,version:origin.version,floor:sourceFloors.at(-1),
+                mode:taskMode,sourceInfo,reason:e.message,raw:e.raw??responseText},verify);
+            reportInbox(chatId,origin,{pending:0,failed:1},0);
+        }else globalThis.bbShowErrorPopup?.('AI 提取失败',e.message || '未知错误','请检查设置和用量保护');
         results.failed = true;
         results.error = e.message || '未知错误';
         if (ownsTask) failExtractionProgress(taskId, e);
@@ -2292,7 +2308,7 @@ export async function reextractFloor(chatId, floor, options = {}) {
         let result;
         if ((settings.extractionConfirmMode || 'semi') === 'active') {
             updateExtractionProgress(taskId, { floor, phase: 'ai', current: 0, text: '正在调用 AI 提取记忆...' });
-            const extracted = await callMergedExtraction(chatId, ex.userMessage, ex.aiMessage, sourceInfo, {...options,mode:'retry',verify:ex.verify});
+            const extracted = await callMergedExtraction(chatId, ex.userMessage, ex.aiMessage, sourceInfo, {...options,mode:'retry',verify:ex.verify,exchange:ex});
             if (extracted.isMetaDialogue || !extracted.results) {
                 await markExchangeMetaSkipped(ex.userIndex, ex.aiIndex, ex.hash, 'retry', ex.extraIndices);
                 notifyMetaDialogueFloor(ex.aiIndex);
@@ -2300,15 +2316,16 @@ export async function reextractFloor(chatId, floor, options = {}) {
             } else {
                 updateExtractionProgress(taskId, { floor, phase: 'parse', current: 2, text: '正在整理待审核候选...' });
                 const candidates = buildExtractedCandidates(extracted.results, chatId, sourceInfo);
-                await processExtractionUpdates(chatId, extracted.results.ops, extracted.results.extractionContext);
+                const updates=await processExtractionUpdates(chatId, extracted.results.ops, extracted.results.extractionContext,extracted.results.reviewSource);
                 if (candidates.length) await queueCandidates(chatId,ex,candidates);
+                reportInbox(chatId,extracted.results.reviewSource.origin,updates,candidates.length,true);
                 await markExchangeExtracted(ex.userIndex, ex.aiIndex, ex.hash, ex.extraIndices);
                 result = { pendingReview: candidates.length, total: candidates.length };
             }
         } else {
             result = await extractMergedStage(chatId, ex.userMessage, ex.aiMessage, sourceInfo, {
                 taskId,
-                mode: options.mode || 'retry', repair:options.repair, verify:ex.verify,
+                mode: options.mode || 'retry', repair:options.repair, originalRequestId:options.originalRequestId, verify:ex.verify, exchange:ex,
                 floors: [floor],
                 floor,
             });

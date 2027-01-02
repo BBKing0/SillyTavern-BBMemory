@@ -3,6 +3,7 @@ import { getUserLocalForage } from './user-storage.js';
 import { getSettings } from './memory-store.js';
 import { cyrb53Hash } from './message-state.js';
 
+export const newExtractionId=()=>Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
 const chains = new Map();
 export function inOrder(key, work) {
     const run = (chains.get(key) || Promise.resolve()).catch(() => {}).then(work);
@@ -35,29 +36,54 @@ export function watchSource(chatId, floors=[]) {
     return verify;
 }
 export const queueKey = chatId => 'bb_review_queue_chat_'+chatId;
+// Last resort if even the recovery record cannot be persisted (e.g. quota exceeded).
+const transientIssues=new Map();
+const sameIssue=(a,b)=>a.version===b.version&&a.part===b.part;
+export function clearTransientIssues(chatId){transientIssues.delete(queueKey(chatId));}
 export async function readQueue(chatId) {
-    return (await getUserLocalForage().getItem(queueKey(chatId))) || { candidates:[], issues:[] };
+    const key=queueKey(chatId);
+    const q=(await getUserLocalForage().getItem(key)) || { candidates:[], issues:[] };
+    for(const issue of transientIssues.get(key)||[]){
+        q.issues=q.issues.filter(r=>!sameIssue(r,issue));
+        q.issues.push({...issue,temporary:true});
+    }
+    return q;
 }
-export function changeQueue(chatId, fn) {
+export function changeQueue(chatId, fn, verify) {
     const key=queueKey(chatId);
     return inOrder(key,async()=>{
         const q=await readQueue(chatId);
+        verify?.();
         fn(q);
-        await getUserLocalForage().setItem(key,q);
+        for(const i of q.issues)delete i.temporary;
+        await getUserLocalForage().setItem(key,q,{verify});
+        transientIssues.delete(key);
+        globalThis.bbMemoryRefreshInbox?.(chatId);
         return q;
     });
 }
 export function rowVersion(chatId,ex) {
     return sourceVersion(chatId,[ex.userIndex,ex.aiIndex]);
 }
+export async function storeIssue(chatId,item,verify) {
+    try{
+        await changeQueue(chatId,q=>{
+            q.issues=q.issues.filter(i=>!sameIssue(i,item));
+            q.issues.push(item);
+        },verify);
+    }catch(error){
+        verify?.();
+        const key=queueKey(chatId);
+        transientIssues.set(key,[...(transientIssues.get(key)||[]).filter(i=>!sameIssue(i,item)),item]);
+        globalThis.bbMemoryRefreshInbox?.(chatId);
+        globalThis.bbMemoryShowToast?.('待办无法持久保存，请在刷新前打开提取待办复制回复：'+error.message,'error');
+    }
+}
 export async function saveIssue(chatId,ex,part,error,raw='') {
     const version=ex.version || rowVersion(chatId,ex);
-    const item={version,part,floor:ex.aiIndex,user:ex.userIndex,hash:ex.hash,
-        reason:String(error?.message||error).slice(0,400),raw:String(raw||error?.raw||'').slice(0,60000)};
-    await changeQueue(chatId,q=>{
-        q.issues=q.issues.filter(i=>i.version!==version || i.part!==part);
-        q.issues.push(item);
-    });
+    const item={version,part,slot:ex.origin?.slot??slotOf(chatId),origin:ex.origin,requestId:ex.requestId,floor:ex.aiIndex,user:ex.userIndex,hash:ex.hash,
+        reason:String(error?.message||error).slice(0,400),raw:String(raw||error?.raw||(part==='main'&&ex.responseText)||'')};
+    await storeIssue(chatId,item);
     globalThis.bbMemoryShowToast?.('第 '+item.floor+' 楼'+(part==='main'?'主提取':'实时抓取')+'已暂停，可在「提取待办」处理','warning');
 }
 export function removeIssue(chatId, version, part) {
@@ -74,7 +100,12 @@ export function parseEnvelope(input) {
     const keys=fields.filter(k=>Object.hasOwn(data??{},k));
     if(!keys.length)throw Error('没有识别到提取结果字段');
     for(const key of keys) {
-        if(!Array.isArray(data[key]) || data[key].some(e=>!e||typeof e!=='object'||Array.isArray(e))) throw Error(key+' 必须是对象数组');
+        if(['ops','operations'].includes(key)){
+            // A malformed operation must never become an automatic write, or discard valid additions.
+            if(!Array.isArray(data[key]))data[key]=[{invalidEnvelope:data[key]}];
+            continue;
+        }
+        if(!Array.isArray(data[key])||data[key].some(e=>!e||typeof e!=='object'||Array.isArray(e)))throw Error(key+' 必须是对象数组');
     }
     return data;
 }

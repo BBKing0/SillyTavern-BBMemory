@@ -15,7 +15,7 @@ export function librarySource(chatId) {
     return {chatId:String(chatId),character:String(getStableCharacterId()||''),slot:slotOf(chatId)};
 }
 const journalKey=chat=>'bb_library_pending_'+chat;
-const undoKey=chat=>'bb_library_undo_'+chat;
+const undoKey=(chat,review)=> (review?'bb_review_undo_':'bb_library_undo_')+chat;
 
 // One recoverable local commit. Never roll back a field group changed by a later writer.
 export async function recoverCommit(chat,rollback) {
@@ -30,7 +30,7 @@ export async function recoverCommit(chat,rollback) {
     }
     await lf.removeItem(journalKey(chat));
 }
-export function commitLibrary(chat,prev,next,{restore=false,undo=true,verify=watchSource(chat)}={}) {
+export function commitLibrary(chat,prev,next,{restore=false,undo=true,reviewId,verify=watchSource(chat)}={}) {
     return inOrder('commit:'+chat,async()=>{
         const lf=getUserLocalForage();
         verify();
@@ -47,7 +47,7 @@ export function commitLibrary(chat,prev,next,{restore=false,undo=true,verify=wat
         const fresh=referenceErrors(next).filter(x=>!oldErrors.has(x));
         if(fresh.length)throw Error('缺失关联，请先补齐依赖：'+fresh.slice(0,3).join('、'));
         for(const k of keys)if(!same(await lf.getItem(libraryKeys[k]+chat),prev[k]??null))throw Error('资料已变化，请刷新 '+k);
-        const journal={changes,restore,at:Date.now(),source:librarySource(chat)};
+        const journal={changes,restore,reviewId,at:Date.now(),source:librarySource(chat)};
         await lf.setItem(journalKey(chat),journal);
         const written={};
         try {
@@ -58,7 +58,7 @@ export function commitLibrary(chat,prev,next,{restore=false,undo=true,verify=wat
                 if(!same(await lf.getItem(key),next[k]))throw Error('写入校验失败：'+k);
             }
             verify();
-            if(undo)await lf.setItem(undoKey(chat),journal);
+            if(undo)await lf.setItem(undoKey(chat,reviewId),journal,{verify});
             await lf.removeItem(journalKey(chat));
         } catch(error) {
             await recoverCommit(chat,{...journal,changes:written});
@@ -68,17 +68,18 @@ export function commitLibrary(chat,prev,next,{restore=false,undo=true,verify=wat
         return keys.length;
     });
 }
-export async function undoLibrary(chat) {
-    const lf=getUserLocalForage(), last=await lf.getItem(undoKey(chat));
+export async function undoLibrary(chat,reviewId) {
+    const lf=getUserLocalForage(), last=await lf.getItem(undoKey(chat,reviewId));
+    if(reviewId&&last?.reviewId!==reviewId)throw Error("审核记录已变化，请刷新");
     if(!last||!same(last.source,librarySource(chat)))throw Error('当前存档没有可撤销的导入');
     const prev=await readLibrary(chat), next={...prev};
     for(const [k,{before,after}] of Object.entries(last.changes)){
         const semantic=v=>JSON.stringify(v,(key,value)=>['updatedAt','embedding','embeddingRef'].includes(key)?undefined:value);
-        if(semantic(prev[k])!==semantic(after))throw Error('导入后 '+k+' 已变化，撤销会覆盖新内容');
+        if(semantic(prev[k])!==semantic(after))throw Error('保存后 '+k+' 已变化，撤销会覆盖新内容');
         next[k]=before??emptyGroup(k);
     }
     await commitLibrary(chat,prev,next,{undo:false,restore:last.restore===true});
-    await lf.removeItem(undoKey(chat));
+    await lf.removeItem(undoKey(chat,reviewId));
     scheduleAutoBackup(chat);
 }
 

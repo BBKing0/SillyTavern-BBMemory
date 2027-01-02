@@ -186,7 +186,7 @@ export const story = (()=>{
             }
         }
         for(const {l,entries} of appended.values())if(entries.length>(l.entries||[]).length){
-            if(result.ops.some(o=>o.pillar==='timeline'&&(o.ids||[o.id]).includes(l.id)))throw Error('同一时间线不能同时改写和追加');
+            if(result.ops.some(o=>o?.pillar==='timeline'&&[o.ids??o.id].flat().includes(l.id)))throw Error('同一时间线不能同时改写和追加');
             result.ops.push({op:'rewrite',pillar:'timeline',ids:[l.id],result:{entries},reason:'续写「'+l.name+'」 · '+entries.slice((l.entries||[]).length).map(eventOf).join('、')});
         }
         result.threads=result.timeline=kept;

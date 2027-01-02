@@ -1,9 +1,11 @@
-import { checkLocked, isProtected } from './protection.js';
-import { changeQueue, slotOf } from './extraction-safety.js';
+import { checkLocked, isProtected, same } from './protection.js';
+import { newExtractionId, changeQueue, readQueue, slotOf, watchSource, sourceVersion, inOrder } from './extraction-safety.js';
 /** Explicit AI changes use the existing review UI, snapshots and reference repair. */
 import { getSettings, getMemories, getNpcProfiles, getItems, getMilestones, getTimeline } from './memory-store.js';
 import { isDailyMemory } from './memory-tags.js';
 import { extractionEntryFingerprint, normalizeExtractionPillar } from './extraction-context.js';
+import { cyrb53Hash } from './message-state.js';
+import { librarySource } from './library-ops.js';
 import { getUserLocalForage } from './user-storage.js';
 
 const LOADERS = { mem: getMemories, npc: getNpcProfiles, item: getItems, milestone: getMilestones, timeline: getTimeline };
@@ -19,11 +21,11 @@ export async function listPendingExtractionUpdates(chatId) {
     return Array.isArray(batches) ? batches : [];
 }
 
-function updateDrafts(chatId, transform) {
+function updateDrafts(chatId, transform, verify) {
     const run = draftChain.then(async () => {
         const batches = await listPendingExtractionUpdates(chatId);
         const next = transform(batches);
-        await getUserLocalForage().setItem(draftKey(chatId), next);
+        await getUserLocalForage().setItem(draftKey(chatId), next,{verify});
         return next;
     });
     draftChain = run.catch(() => {});
@@ -45,36 +47,39 @@ export async function parseExtractionUpdates(rawOps, context) {
     const curator = await import('./memory-curator.js');
     const rejected = [];
     const eligible = [];
-    for (const raw of (Array.isArray(rawOps) ? rawOps : [])) {
+    for (const [index,raw] of (Array.isArray(rawOps) ? rawOps : []).entries()) {
+        if(raw&&Object.hasOwn(raw,'invalidEnvelope')){
+            rejected.push({index,reason:'ops 应为操作数组，请核对原始回复'});continue;
+        }
         const op = String(raw?.op || raw?.action || '').toLowerCase();
         if (!['update', 'rewrite', 'merge', 'delete'].includes(op)) {
-            rejected.push({ reason: `提取不支持操作 ${op || '(空)'}` }); continue;
+            rejected.push({ index, reason: `提取不支持操作 ${op || '(空)'}` }); continue;
         }
-        if (!String(raw.reason || '').trim()) { rejected.push({ reason: '条目变更缺少剧情证据 reason' }); continue; }
+        if (!String(raw.reason || '').trim()) { rejected.push({ index, reason: '条目变更缺少剧情证据 reason' }); continue; }
         if (normalizeExtractionPillar(raw.pillar) === 'npc' && ['update', 'rewrite'].includes(op)
             && !['identity', 'attitude', 'relationship', 'persistent_trait', 'persistent_status'].includes(raw.changeKind)) {
-            rejected.push({ reason: 'NPC 更新缺少明确的身份、态度、关系或稳定特征变化类型' }); continue;
+            rejected.push({ index, reason: 'NPC 更新缺少明确的身份、态度、关系或稳定特征变化类型' }); continue;
         }
-        eligible.push({ ...raw, op: op === 'update' ? 'rewrite' : op, pillar: normalizeExtractionPillar(raw.pillar) });
+        eligible.push({ ...raw, index, op: op === 'update' ? 'rewrite' : op, pillar: normalizeExtractionPillar(raw.pillar) });
     }
-    const parsed = curator.parseCurationOps(JSON.stringify({ ops: eligible }), { entries: context?.entries || {}, allowEmptyOps: true });
+    const parsed = curator.parseCurationOps(JSON.stringify({ ops: eligible }), { entries: context?.entries || {}, allowEmptyOps: true, trackPositions:true });
     const ops = [];
     for (const op of parsed.ops) {
-        const raw = eligible.find(item => item.op === op.op && item.pillar === op.pillar
-            && String(Array.isArray(item.ids) ? item.ids[0] : item.id || '') === String(op.ids[0]));
+        const raw = eligible[op.position];
+        const index = op.index = raw.index;
         op.changeKind = raw?.changeKind || '';
         const targets = (context?.entries?.[op.pillar] || []).filter(entry => op.ids.includes(String(entry.id)));
-        const reason = validateProtectedTargets(op, targets);
-        if (reason) { rejected.push({ op: op.op, pillar: op.pillar, ids: op.ids, reason }); continue; }
-        if (op.pillar === 'milestone' && op.result?.timelineId
-            && !(context?.entries?.timeline || []).some(entry => String(entry.id) === String(op.result.timelineId))) {
-            rejected.push({ reason: '里程碑所属时间线不在本次候选中，已拦截未知标签' }); continue;
+        // Invalid references cannot be approved as a simple protected rewrite.
+        if(op.pillar==='milestone'&&op.result?.timelineId&&!context.entries.timeline?.some(r=>r.id===op.result.timelineId)){
+            rejected.push({index,reason:'里程碑所属时间线不在本次候选中，已拦截未知标签'});continue;
         }
+        const reason = validateProtectedTargets(op, targets);
+        if (reason) { rejected.push({ index, op: op.op, pillar: op.pillar, ids: op.ids, reason, proposal:op }); continue; }
         op.extractionFingerprints = Object.fromEntries(op.ids.map(id => [id, context?.fingerprints?.[op.pillar]?.[id] || '']));
         op.issueCategory = op.issueCategory === '其他' ? '剧情状态更新' : op.issueCategory;
         ops.push(op);
     }
-    return { ops, rejected: [...rejected, ...parsed.rejected] };
+    return { ops, rejected: [...rejected, ...parsed.rejected.map(r=>({...r,index:eligible[r.position]?.index}))].sort((a,b)=>a.index-b.index) };
 }
 
 function validateProtectedTargets(op, targets) {
@@ -111,53 +116,105 @@ async function validateCurrentOps(chatId, ops) {
 export async function applyExtractionUpdates(chatId, ops, options = {}) {
     return serializeExtractionWrite(async () => {
         const curator = await import('./memory-curator.js');
+        options.verify?.();
         await validateCurrentOps(chatId, ops);
         return curator.applyCurationOps(chatId, ops, { ...options, forceAuth: 'auto', source: 'extraction',
-            validateOp: op => validateCurrentOps(chatId, [op]),
+            validateOp: op => {options.verify?.();return validateCurrentOps(chatId, [op]);},
         });
     });
 }
 
+// Source provenance travels with both normal drafts and protected suggestions.
+export function extractionOrigin(chatId, floors=[], requestId=newExtractionId()) {
+    floors=[...new Set(floors.filter(Number.isInteger))];
+    return {...librarySource(chatId),floors,version:sourceVersion(chatId,floors),requestId};
+}
+export function verifyExtractionOrigin(chatId, origin) {
+    if(!origin)return;
+    const {floors,version,requestId}=origin;
+    if(!same(origin,extractionOrigin(chatId,floors,requestId)))throw Error('存档或来源回复已变化，请核对原文后重新提取');
+}
+const signature=op=>JSON.stringify([op.pillar,op.op,op.ids]);
+const snapshot=({embedding,_bbmemSourceRollback,...data})=>data;
+function suggestionFor(raw, index, reason, proposal, context, origin, key) {
+    const pillar=normalizeExtractionPillar(raw?.pillar)||'mem';
+    const ids=[raw?.ids??raw?.id].flat().filter(id=>id!=null).map(v=>String(v?.id??v));
+    const op=proposal||{op:raw?.op||raw?.action,pillar,ids,reason:raw?.reason};
+    const targets=(Object.hasOwn(LOADERS,op.pillar)?context.entries[op.pillar]||[]:[])
+        .filter(entry=>op.ids.includes(String(entry.id))).map(snapshot);
+    return {id:newExtractionId(),key,origin,slot:origin.slot,raw:raw?.invalidEnvelope??raw,index,reason,op,targets,base:targets[0]||{},createdAt:Date.now()};
+}
+
 export async function processExtractionUpdates(chatId, rawOps, context, options = {}) {
-    const parsed = await parseExtractionUpdates(rawOps, context);
-    if(rawOps?.length&&parsed.rejected.length&&!parsed.ops.length)throw Error('没有有效的更新操作 '+parsed.rejected[0].reason);
-    const suggestions=[];
-    parsed.ops=parsed.ops.filter(op=>{
-        const locked=context.entries[op.pillar].filter(r=>op.ids.includes(String(r.id))&&isProtected(r));
-        if(!locked.length)return true;
-        try{
-            if(op.op!=='rewrite')throw Error('保护条目不自动合并或删除');
-            checkLocked(locked[0],{...locked[0],...op.result});
-            return true;
-        }catch{
-            const {embedding,_bbmemSourceRollback,...base}=locked[0];
-            suggestions.push({op,base,slot:slotOf(chatId),id:Date.now()+'-'+Math.random()});
-            return false;
+    if(!rawOps?.length)return {ops:[],rejected:[],applied:0,pending:0,suggestions:0};
+    const origin=options.origin||extractionOrigin(chatId);
+    const verify=()=>{options.verify?.();verifyExtractionOrigin(chatId,origin);};
+    const keyFor=index=>cyrb53Hash(JSON.stringify([origin.character,origin.version,options.correctedId,index,rawOps[index]]));
+    return inOrder('updates:'+chatId,async()=>{
+        verify();
+        const queue=await readQueue(chatId);
+        const drafts=await listPendingExtractionUpdates(chatId);
+        const seen=new Set([...(queue.completedOps||[]),...(queue.suggestions||[]).map(s=>s.key),
+            ...drafts.flatMap(d=>d.ops.map(op=>op.extractionKey))]);
+        const parsed=await parseExtractionUpdates(rawOps,context);
+        const suggestions=[];
+        const collect=(index,reason,proposal)=>{
+            const key=keyFor(index);
+            if(seen.has(key))return;
+            suggestions.push(suggestionFor(rawOps[index],index,reason,proposal,context,origin,key));
+            seen.add(key);
+        };
+        parsed.ops=parsed.ops.filter(op=>{
+            op.extractionKey=keyFor(op.index);
+            if(seen.has(op.extractionKey))return false;
+            const locked=context.entries[op.pillar].filter(r=>op.ids.includes(String(r.id))&&isProtected(r));
+            if(op.pillar==='mem'&&op.op==='rewrite'&&op.result?.verbatim!==undefined){
+                const base=context.entries.mem.find(r=>String(r.id)===op.ids[0]);
+                if(base?.verbatim&&op.result.verbatim!==base.verbatim){
+                    collect(op.index,'原话发生变化，请先核对原文',op);
+                    return false;
+                }
+            }
+            if(!locked.length)return true;
+            try{
+                if(op.op!=='rewrite')throw Error('保护条目不自动合并或删除');
+                checkLocked(locked[0],{...locked[0],...op.result});
+                return true;
+            }catch(e){
+                collect(op.index,e.message,op);
+                return false;
+            }
+        });
+        for(const r of parsed.rejected)collect(r.index,r.reason,r.proposal);
+        verify();
+        if(suggestions.length){
+            await changeQueue(chatId,q=>{
+                (q.suggestions??=[]).push(...suggestions);
+                if(options.responseText)(q.outputs??={})[origin.requestId]=options.responseText;
+            },verify);
         }
-    });
-    if(suggestions.length){
-        await changeQueue(chatId,q=>{(q.suggestions??=[]).push(...suggestions);});
-        notify(suggestions.length+' 项可能与人工核验内容矛盾，原文已保留。请查看「提取待办」。','warning');
-    }
-    if (parsed.rejected.length) notify(`已拦截 ${parsed.rejected.length} 项不安全或无效变更：${parsed.rejected.map(item => item.reason).join('；')}`, 'warning');
-    if (!parsed.ops.length) return { ...parsed, applied: 0, pending: 0 };
-    if (getSettings().extractionUpdateConfirm !== false) {
-        const batch = { id: `extract_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-            chatId: String(chatId), slot:slotOf(chatId), createdAt: Date.now(), ops: parsed.ops, context: {entries:Object.fromEntries(Object.entries(context.entries).map(([k,list])=>[k,
+        const result={...parsed,applied:0,pending:suggestions.length,suggestions:suggestions.length};
+        if(!parsed.ops.length)return result;
+        if(options.requireReview||getSettings().extractionUpdateConfirm!==false){
+            const entries=Object.fromEntries(Object.entries(context.entries).map(([k,list])=>[k,
                 list.filter(r=>parsed.ops.some(op=>op.pillar===k&&op.ids.includes(String(r.id))||
-                    k==='timeline'&&op.result?.timelineId===r.id)).map(({embedding,_bbmemSourceRollback,...row})=>row)]))} };
-        await updateDrafts(chatId, batches => [...batches, batch]);
-        notify(`${parsed.ops.length} 项更新、合并或删除等待确认`);
-        void reviewPendingExtractionUpdates(chatId, options).catch(error => notify(`变更审核失败：${error.message}`, 'error'));
-        // Extraction can finish and hide processed floors while the independent review remains open.
-        return { ...parsed, applied: 0, pending: parsed.ops.length };
-    }
-    const cautions = parsed.ops.flatMap(op => op.forceConfirm ? op.notes || [] : []);
-    if (cautions.length) notify(`变更提醒：${cautions.join('；')}`, 'warning');
-    const applied = await applyExtractionUpdates(chatId, parsed.ops, options);
-    if(applied.failed.length)throw Error('条目变更部分失败，需核对后重试');
-    notify(`条目变更完成：${applied.summary}${applied.failed.length ? `；${applied.failed.length} 项失败` : ''}`, applied.failed.length ? 'warning' : 'success');
-    return { ...parsed, applied: applied.applied.length, pending: 0, applyResult: applied };
+                    k==='timeline'&&op.result?.timelineId===r.id)).map(snapshot)]));
+            const batch={id:newExtractionId(),origin,chatId:String(chatId),slot:origin.slot,createdAt:Date.now(),ops:parsed.ops,context:{entries}};
+            await updateDrafts(chatId,batches=>[...batches,batch],verify);
+            globalThis.bbMemoryRefreshInbox?.(chatId);
+            result.pending+=parsed.ops.length;
+            // Direct callers have no generator completion event to open the review.
+            if(!options.origin)void reviewPendingExtractionUpdates(chatId,options).catch(e=>notify(e.message,'error'));
+            return result;
+        }
+        const applied=await applyExtractionUpdates(chatId,parsed.ops,{...options,verify});
+        const completed=new Set(applied.applied.map(signature));
+        await changeQueue(chatId,q=>{
+            (q.completedOps??=[]).push(...parsed.ops.filter(op=>completed.has(signature(op))).map(op=>op.extractionKey));
+        },verify);
+        if(applied.failed.length)throw Error('条目变更部分失败，已应用 '+completed.size+' 项。可在提取待办恢复剩余项');
+        return {...result,applied:completed.size,applyResult:applied};
+    });
 }
 
 export function reviewPendingExtractionUpdates(chatId, options = {}) {
@@ -166,7 +223,7 @@ export function reviewPendingExtractionUpdates(chatId, options = {}) {
         const batches = await listPendingExtractionUpdates(chatId);
         const reviews = [];
         for (const batch of batches) {
-            if(batch.slot&&batch.slot!==slotOf(chatId))continue;
+            if(batch.slot&&batch.slot!==slotOf(chatId)||batch.origin&&batch.origin.character!==librarySource(chatId).character)continue;
             if (String(globalThis.SillyTavern?.getContext?.()?.chatId || '') !== String(chatId)) break;
             if (globalThis.document?.getElementById('bb_curate_review_overlay')) {
                 notify('已有审核窗口，提取变更已保存；关闭该窗口后可重新打开提取变更审核');
@@ -176,7 +233,9 @@ export function reviewPendingExtractionUpdates(chatId, options = {}) {
             const review = await curator.openCurationReviewPanel(chatId, batch.ops, {
                 title: '提取条目变更确认', settings: getSettings(), apply: (...args)=>{
                     if(batch.slot&&batch.slot!==slotOf(chatId))throw Error('审核期间存档已切换');
-                    return applyExtractionUpdates(...args);
+                    const verify=()=>verifyExtractionOrigin(chatId,batch.origin);
+                    verify();
+                    return applyExtractionUpdates(args[0],args[1],{...args[2],verify});
                 },
                 validateOp: op => {
                     const targets = (batch.context.entries[op.pillar] || []).filter(entry => op.ids.includes(String(entry.id)));
@@ -194,6 +253,8 @@ export function reviewPendingExtractionUpdates(chatId, options = {}) {
                 notify('已保留提取变更草稿，可稍后重新打开审核');
                 break;
             }
+            const done=new Set(review.applyResult?.applied.map(signature)??batch.ops.map(signature));
+            await changeQueue(chatId,q=>{(q.completedOps??=[]).push(...batch.ops.filter(op=>done.has(signature(op))).map(op=>op.extractionKey).filter(Boolean));});
             if (review.applyResult) {
                 const applied = new Set((review.applyResult.applied || []).map(op => `${op.pillar}|${op.op}|${op.ids.join(',')}`));
                 await updateDrafts(chatId, list => list.map(entry => entry.id !== batch.id ? entry : {
@@ -204,7 +265,8 @@ export function reviewPendingExtractionUpdates(chatId, options = {}) {
                 await updateDrafts(chatId, list => list.filter(entry => entry.id !== batch.id));
             }
         }
-        const pending = (await listPendingExtractionUpdates(chatId)).reduce((sum, batch) => sum + batch.ops.length, 0);
+        globalThis.bbMemoryRefreshInbox?.(chatId);
+        const pending = (await listPendingExtractionUpdates(chatId)).filter(b=>!b.slot||b.slot===slotOf(chatId)).reduce((sum, batch) => sum + batch.ops.length, 0);
         const applied = reviews.reduce((sum, review) => sum + (review.applyResult?.applied?.length || 0), 0);
         const summary = pending ? `仍有 ${pending} 项提取变更待审核` : applied ? `已应用 ${applied} 项提取变更`
             : reviews.length ? '提取变更已拒绝' : '暂无待审核变更';

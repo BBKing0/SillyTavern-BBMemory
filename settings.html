@@ -1,7 +1,7 @@
 <div class="bb-memory-settings" id="bb_memory_root">
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>BB-Memory v9.6.7</b>
+            <b>BB-Memory v9.6.8</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
@@ -734,10 +734,11 @@
                     </div>
 
                     <div class="bb-mem-sidebar-section">
-                        <label for="bb_active_confirm_style">确认通知方式</label>
+                        <label for="bb_active_confirm_style">提取待办提醒（新增、变更和保护建议）</label>
                         <select id="bb_active_confirm_style" class="bb-input">
-                            <option value="popup" selected>浮动弹窗</option>
-                            <option value="toast">通知提示</option>
+                            <option value="toast" selected>轻提示 · 点击查看</option>
+                            <option value="silent">静默 · 只显示角标</option>
+                            <option value="popup">立即打开待办</option>
                         </select>
                     </div>
 
@@ -882,7 +883,7 @@
                         <input id="bb_extraction_recent_memory_count" type="number" class="bb-input" min="0" max="100" step="1" value="5" />
                         <div id="bb_temporary_slots"></div>
                         <button id="bb_display_config" class="menu_button">记忆注入格式与预览</button>
-                        <button id="bb_reliability" class="menu_button"><i class="fa-solid fa-shield-halved"></i> 提取待办 · 人工核验 · 消耗与空间</button>
+                        <button id="bb_reliability" class="menu_button"><i class="fa-solid fa-shield-halved"></i> 提取待办 <b id="bb_review_count" hidden></b> · 人工核验 · 消耗与空间</button>
                         <button id="bb_extraction_review_updates_btn" class="menu_button"><i class="fa-solid fa-clipboard-check"></i> 提取变更审核</button>
                     </div>
                     <div class="bb-mem-sidebar-section">

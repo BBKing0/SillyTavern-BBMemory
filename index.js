@@ -5,7 +5,7 @@ import { userStorageKey, initializeUserStorage, watchUserSession } from './user-
 import { openMemoryOrganization, configureMemoryOrganization } from './memory-organization.js';
 import { captureInjectionContext, initInjectionContextTracking } from './extraction-context.js';
 /**
- * index.js —— BB-Memory v9.6.7 主入口
+ * index.js —— BB-Memory v9.6.8 主入口
  *
  * 五柱架构编排器：NPC档案 / 物品栏 / 里程碑 / 记忆条目 / 实时记忆。
  * 负责初始化、拦截器、UI、斜杠命令。
@@ -42,7 +42,7 @@ import { NPC_TIERS, ITEM_TIERS, expandMemoriesForEntityKeyword } from './entity-
 
 import {
     initAutoGenerator, stopAutoGenerator, extractFromContext, saveExtractedCandidates,
-    setAutoExtractProgressCallback, getPendingAutoCandidates, clearPendingAutoCandidates,
+    setAutoExtractProgressCallback, clearPendingAutoCandidates,
     callEmbeddingApi, embedExistingMemories,
     beginExtractionProgress, completeExtractionProgress, failExtractionProgress,
     reextractFloor,
@@ -137,7 +137,7 @@ let chatSwitchSuppressDeletesUntil = 0;
 let sidebarRefreshTimer = null;
 const handledChatSwitchPrompts = new Set();
 
-const SETTINGS_EXPORT_VERSION = '9.6.7';
+const SETTINGS_EXPORT_VERSION = '9.6.8';
 const SETTINGS_EXPORT_KEYS = [
     'enabled',
     'backupTimeoutSeconds','autoLockEdits','shortReplyChars','longEmptyChars','apiMonitor','apiGuard','guardAbsolute','guardBatch','guardRatio','guardMinimum','guardWindow','apiContextLimit',
@@ -879,16 +879,43 @@ function formatReviewSaveResult(result) {
     return parts.join(' / ') || '无新增写入';
 }
 
-async function openSafetyCenter(chatId,tab){
+async function openSafetyCenter(chatId,tab,focusId){
     try{
         const { openControlPanel }=await import('./control-panel.js');
-        await openControlPanel(chatId,tab,showFloatingReviewPanel);
+        await openControlPanel(chatId,tab,showFloatingReviewPanel,focusId);
     }catch(e){showToast(e.message,'error');}
 }
 globalThis.bbMemorySafety=openSafetyCenter;
-globalThis.bbMemoryCandidatesReady=async chatId=>{
-    const pending=await getPendingAutoCandidates(chatId);
-    if(getChatId()===chatId && getSettings().activeConfirmStyle==='popup')showFloatingReviewPanel(chatId,pending);
+let inboxRefresh=0,inboxTimer;
+globalThis.bbMemoryRefreshInbox=async (chatId=getChatId())=>{
+    if(chatId!==getChatId())return;
+    const ticket=++inboxRefresh;
+    try{
+        const {inbox}=await import('./extraction-review.js');
+        const total=chatId?(await inbox(chatId,{countOnly:true})).total:0;
+        if(ticket!==inboxRefresh||getChatId()!==chatId)return;
+        for(const id of ['bb_review_count','bb_review_menu_count','bb_review_dot']){
+            const el=document.getElementById(id);
+            if(!el)continue;
+            el.textContent=String(total);
+            el.hidden=!total;
+        }
+    }catch(e){console.warn('[BB-Memory] 无法读取待办数量',e.message);}
+};
+globalThis.bbMemoryInboxNotice=(chatId,origin,summary)=>{
+    if(getChatId()!==chatId)return;
+    const style=getSettings().activeConfirmStyle;
+    if(style==='silent')return;
+    clearTimeout(inboxTimer);
+    inboxTimer=setTimeout(()=>{
+        if(getChatId()!==chatId||document.getElementById('bb-control'))return;
+        const open=()=>{if(getChatId()===chatId)void openSafetyCenter(chatId,'提取待办',origin.requestId);};
+        if(style==='popup'){open();return;}
+        const ctx=SillyTavern.getContext();
+        const toast=ctx.toastr||globalThis.toastr;
+        if(toast?.info)toast.info(summary+' · 点击查看提取待办','',{onclick:open,timeOut:5000});
+        else showToast(summary+' · 悬浮球 → 提取待办','info');
+    },350);
 };
 function showFloatingReviewPanel(chatId, candidates) {
     if (!Array.isArray(candidates) || !candidates.length) return;
@@ -1042,7 +1069,7 @@ function showFloatingReviewPanel(chatId, candidates) {
     });
     overlay.querySelector('.bb-active-review-close').addEventListener('click', () => {
         overlay.remove();
-        showToast(`已暂时关闭审核面板，${state.length} 条候选未保存`, 'info');
+        showToast(`已保留到提取待办，${state.length} 条候选未保存`, 'info');
     });
     discardBtn.addEventListener('click', async () => {
         try {await clearPendingAutoCandidates(chatId,state);}catch(e){showToast(e.message,'error');return;}
@@ -1842,7 +1869,7 @@ function mergeExtractionResult(total, next = {}) {
 }
 
 function formatExtractionResultSummary(results = {}) {
-    const updates = results.pendingUpdates ? ` / 变更待确认 ${results.pendingUpdates}` : results.appliedUpdates ? ` / 已应用变更 ${results.appliedUpdates}` : '';
+    const updates = (results.pendingUpdates ? ` / 变更待确认 ${results.pendingUpdates}` : '') + (results.appliedUpdates ? ` / 已应用变更 ${results.appliedUpdates}` : '');
     return `NPC ${results.npc || 0} / 物品 ${results.items || 0} / 里程碑 ${results.milestones || 0} / 时间线 ${results.timeline || 0} / 地点 ${results.locations || 0} / 记忆 ${results.memories || 0}${updates}`;
 }
 
@@ -1893,7 +1920,7 @@ async function handleSwitchFloorExtraction(chatId, request = {}) {
             const results = await extractFromContext(chatId, contextText, {
                 onProgress: updateProgress,
                 taskId,
-                mode: 'switch', batch:budget,
+                mode: 'switch', batch:budget, sourceFloors:[ex.userIndex,...(ex.extraIndices||[]),ex.aiIndex],
                 floors: taskFloors,
                 floor: ex.aiIndex,
                 sourceInfo: {
@@ -4135,6 +4162,10 @@ function countDeleteResult(result) {
 }
 
 async function onChatChanged() {
+    clearTimeout(inboxTimer);
+    document.getElementById("bb-control")?.close();
+    document.getElementById("bb_active_review_overlay")?.remove();
+    globalThis.bbMemoryRefreshInbox?.();
     chatSwitchSuppressDeletesUntil = Date.now() + 5000;
     clearPendingDeletionChecks('chat-switch');
     document.querySelectorAll('dialog.bb-atlas').forEach(d=>d.close());
@@ -4394,7 +4425,7 @@ function injectFloatingHub() {
     const hub = document.createElement('div');
     hub.id = 'bb_floating_hub';
     hub.className = 'bb-floating-hub';
-    hub.innerHTML = '<i class="fa-solid fa-brain"></i><span class="bb-hub-badge" id="bb_hub_badge" style="display:none;">0</span>';
+    hub.innerHTML = '<i class="fa-solid fa-brain"></i><span id="bb_review_dot" hidden></span><span class="bb-hub-badge" id="bb_hub_badge" style="display:none;">0</span>';
 
     // 菜单面板
     const menu = document.createElement('div');
@@ -4429,6 +4460,7 @@ function injectFloatingHub() {
                 <i class="fa-solid fa-wand-magic-sparkles"></i>
                 <span>手动提取</span>
             </div>
+            <div class="bb-floating-menu-item bb-floating-menu-action" data-action="review_inbox"><i class="fa-solid fa-list-check"></i> 提取待办 <strong id="bb_review_menu_count" hidden></strong></div>
             <div class="bb-floating-menu-item bb-floating-menu-action" id="bb_hub_retry_extract" data-action="retry_extract" style="display:none;">
                 <i class="fa-solid fa-rotate-right" style="color:#ff9800;"></i>
                 <span>重新提取第 <strong id="bb_hub_retry_floor">-</strong> 层</span>
@@ -4593,6 +4625,7 @@ function toggleFloatingMenu() {
 }
 
 async function refreshFloatingHubData() {
+    globalThis.bbMemoryRefreshInbox?.();
     refreshTemporary();
     const hitCountEl = document.getElementById('bb_hub_hit_count');
     if (hitCountEl) {
@@ -4735,6 +4768,10 @@ async function handleFloatingMenuAction(action) {
             break;
         }
         // v8.2.1 重新提取失败楼层
+        case 'review_inbox': {
+            await openSafetyCenter(chatId,'提取待办');
+            break;
+        }
         case 'retry_extract': {
             if (!chatId) return;
             try {
@@ -4843,7 +4880,7 @@ async function handleFloatingMenuAction(action) {
 async function init() {
     try { await initializeUserStorage(); watchUserSession(); }
     catch (error) { showToast(error.message, 'error'); _bbInitCalled = false; return; }
-    console.log('[BB-Memory] v9.6.7 初始化开始...');
+    console.log('[BB-Memory] v9.6.8 初始化开始...');
 
     // 确保默认设置
     getSettings();
@@ -5017,6 +5054,7 @@ async function init() {
 
     // 注入可拖拽悬浮球
     injectFloatingHub();
+    globalThis.bbMemoryRefreshInbox?.();
     initMessageDeletionWatch();
     initExtractionMarkerWatch();
     initChatSwitchFallbackWatch();
@@ -5042,7 +5080,7 @@ async function init() {
         refreshExtractionFloorStatus();
     }, 500);
 
-    console.log('[BB-Memory] v9.6.7 初始化完成');
+    console.log('[BB-Memory] v9.6.8 初始化完成');
 }
 
 // v6.1: MutationObserver 监听 .mes 删除事件 → 自动清理关联记忆
@@ -5213,6 +5251,7 @@ async function handleMessageDeletedByExchange(exchangeHash, details = {}) {
 }
 
 function refreshSidebar() {
+    globalThis.bbMemoryRefreshInbox?.();
     // 更新侧边栏记忆计数
     const updateCount = async () => {
         const chatId = getChatId();

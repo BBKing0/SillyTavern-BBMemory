@@ -4,9 +4,9 @@
     "js": "index.js",
     "css": "style.css",
     "author": "BB-Memory Dev",
-    "version": "9.6.7",
+    "version": "9.6.8",
     "homePage": "https://github.com/BBKing0/SillyTavern-BBMemory",
     "auto_update": true,
     "generate_interceptor": "bbMemoryInterceptor",
-    "description": "BB-Memory 9.6.7 · Story viewpoints, journal and themed announcements"
+    "description": "BB-Memory 9.6.8 · 提取待办、受保护建议审核与本地恢复"
 }

@@ -32,7 +32,7 @@ export async function monitored(model,parts,options,send){
             reasons.push('近 '+history.length+' 次中位数 '+median+'，本次约 '+(input/median).toFixed(1)+' 倍');
     }
     batch.id??=++counter;
-    const row={chat,kind,model,input,sizes,running,status:'暂缓',at:Date.now(),batch:batch.id,exception:reasons.join('，')};
+    const row={chat,kind,model,input,sizes,running,requestId:options.requestId,status:'暂缓',at:Date.now(),batch:batch.id,exception:reasons.join('，')};
     if(s.apiMonitor!==false||s.apiGuard!==false){
         records.unshift(row);records.length=Math.min(records.length,Math.max(count*8,100));
     }

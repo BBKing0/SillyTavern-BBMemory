@@ -116,7 +116,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     autoGenMaxExchanges: 3,
     maxMemoriesPerExchange: 3,
     extractionConfirmMode: 'semi', // 'active' | 'semi' | 'auto'
-    activeConfirmStyle: 'popup',   // 'popup' | 'toast'
+    activeConfirmStyle: 'toast',   // 'popup' | 'toast' | 'silent'
     contextWindowExchanges: 3,
     extractionUpdateConfirm: true,
     autoLockEdits:true, shortReplyChars: 20, longEmptyChars: 8000,
@@ -1813,6 +1813,7 @@ export async function clearAllData(chatId,{localOnly=false}={}) {
         lf.removeItem(storageKey('realtime', chatId)),      // v9.3.3 第五柱
         lf.removeItem('bb_clue_board_' + chatId),
         lf.removeItem('bb_review_queue_chat_'+chatId),
+        lf.removeItem('bb_review_undo_'+chatId),
         lf.removeItem('bb_library_pending_'+chatId),
         lf.removeItem('bb_library_undo_'+chatId),
         lf.removeItem('bb_calendar_chat_' + chatId),
@@ -1826,11 +1827,13 @@ export async function clearAllData(chatId,{localOnly=false}={}) {
         lf.removeItem('bb_timeline_organization_draft_chat_' + chatId + '_merge'),
         lf.removeItem('bb_timeline_organization_draft_latest_chat_' + chatId),
     ]);
+    (await import('./extraction-safety.js')).clearTransientIssues(chatId);
+    globalThis.bbMemoryRefreshInbox?.(chatId);
     if(localOnly)return;
     const ctx = getContext();
     if (!ctx.chatMetadata) ctx.chatMetadata = {};
     ctx.chatMetadata[BACKUP_METADATA_KEY] = JSON.stringify({
-        version: '9.6.7',
+        version: '9.6.8',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2212,7 +2215,7 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         realtime,
     };
     const backup = {
-        version: '9.6.7',
+        version: '9.6.8',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2413,7 +2416,7 @@ async function restoreClueBoardBackup(chatId, backupBoard, idMaps = {}) {
 
 async function restoreBackupPayload(chatId, backup) {
     if (!backup || typeof backup !== 'object') return { restored: 0, skipped: 0, merged: 0 };
-    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5','9.6.6','9.6.7'].includes(backup.version)&&backup.data){
+    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5','9.6.6','9.6.7','9.6.8'].includes(backup.version)&&backup.data){
         const {readLibrary,commitLibrary}=await import('./library-ops.js');
         const {previewArchive}=await import('./studio-import.js');
         const {watchSource}=await import('./extraction-safety.js');
@@ -3040,7 +3043,7 @@ export async function exportMemories(chatId) {
     const recentInjections=settings.studioStatsEnabled?(await import('./extraction-context.js')).recentInjections(chatId,getContext().chat,settings.studioStatsWindow):null;
     return JSON.stringify({
         ...(recentInjections?{recentInjections}:{}),
-        version: '9.6.7',
+        version: '9.6.8',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         origin:(await import('./library-ops.js')).librarySource(chatId),

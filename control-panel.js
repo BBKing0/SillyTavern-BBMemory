@@ -1,9 +1,11 @@
-import { getSettings, updateSettings, addMemory } from './memory-store.js';
+import { getSettings, updateSettings } from './memory-store.js';
 import { getUserLocalForage } from './user-storage.js';
 import { usageLog } from './api-monitor.js';
-import { changeQueue, readQueue, removeIssue, watchSource, sourceVersion, slotOf } from './extraction-safety.js';
+import { inbox, resolveSuggestion, proposedChanges, undoSuggestion } from './extraction-review.js';
+import { verifyExtractionOrigin, reviewPendingExtractionUpdates } from './extraction-updates.js';
+import { removeIssue, watchSource, sourceVersion } from './extraction-safety.js';
 import { editManual, readLibrary, recoverCommit, undoLibrary } from './library-ops.js';
-import { groups, contentKeys, isProtected, rowsOf, same, changedFields } from './protection.js';
+import { groups, contentKeys, isProtected, rowsOf, same } from './protection.js';
 import { CORRECTION_FIELDS } from './memory-correction.js';
 
 const labels={npc:'人物',items:'物品',milestones:'里程碑',memories:'记忆',timeline:'时间线',map:'地图',clueBoard:'线索',realtime:'实时与日程'};
@@ -26,7 +28,7 @@ function section(root,title){
     const box=make(root,'details');make(box,'summary',title);return box;
 }
 const titleOf=r=>r.title||r.name||r.event||r.text||r.label||r.id;
-export async function openControlPanel(chat,tab,review){
+export async function openControlPanel(chat,tab,review,focusId){
     document.querySelector('#bb-control')?.remove();
     const dialog=make(document.body,'dialog');dialog.id='bb-control';
     make(dialog,'style',`
@@ -36,6 +38,12 @@ export async function openControlPanel(chat,tab,review){
     #bb-control button.active{border-color:currentColor} #bb-control main{overflow:auto;flex:1} #bb-control details{border-top:1px solid #8886;padding:.6em}
     #bb-control summary{cursor:pointer} #bb-control label{display:inline-flex;align-items:center;gap:.25em;margin:.4em;flex-wrap:wrap}
     #bb-control input[type=number]{width:7em} #bb-control textarea{min-height:9em;width:100%} #bb-control p{white-space:pre-wrap;margin:.55em 0}
+    #bb-control pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32dvh;overflow:auto;font-size:.9em}
+    #bb-control textarea{box-sizing:border-box;width:100%;min-height:4em;resize:vertical}
+    #bb-control .bb-inbox-card label{display:block;margin:.5em 0}
+    #bb-control .bb-inbox-card[open]{border:1px solid #869cbb88;border-radius:.6em;margin:.5em 0}
+    #bb-control .bb-inbox-reason{background:#d79b281f;padding:.5em;border-left:.2em solid #d79b28}
+    #bb-control summary{overflow-wrap:anywhere}
     #bb-control output{font-size:.9em;max-height:5em;overflow:auto} #bb-control input[type=search]{width:100%}`);
     const nav=make(dialog,'nav'),status=make(dialog,'output'),body=make(dialog,'main');
     status.setAttribute('aria-live','polite');
@@ -112,7 +120,7 @@ export async function openControlPanel(chat,tab,review){
         let pending=false;
         for(const key of await lf.keys()){
             const label=key.startsWith('bb_vec_bank_')?'共享向量（本账号）':key.startsWith('bb_memory_slot_')?'槽副本（本账号）':
-                ['bb_curate_undo_','bb_rt_settle_undo_','bb_library_undo_'].some(p=>key===p+chat)?'撤销':
+                ['bb_curate_undo_','bb_rt_settle_undo_','bb_library_undo_','bb_review_undo_'].some(p=>key===p+chat)?'撤销':
                 ['bb_review_queue_chat_','bb_extraction_update_drafts_chat_','bb_joint_summary_draft_chat_'].some(p=>key===p+chat)||
                 ['','_tags','_merge'].some(s=>key==='bb_timeline_organization_draft_chat_'+chat+s)?'待办与草稿':
                 key==='bb_library_pending_'+chat?'未完成写入':null;
@@ -133,14 +141,27 @@ export async function openControlPanel(chat,tab,review){
         }
     }
     async function tasks(){
-        const q=await readQueue(chat);
-        make(body,'p',q.candidates.length+' 条待审核 · '+q.issues.length+' 项待处理 · '+(q.suggestions?.length||0)+' 条保护建议');
+        const q=await inbox(chat);
+        verify();
+        make(body,'p','新增待审 '+q.candidates.length+' · 变更待审 '+q.updates+' · 保护或异常建议 '+q.suggestions.length+' · 待修复 '+q.issues.length);
+        if(q.undo)button(body,'撤销上次建议写入',async()=>{
+            if(!confirm('撤销最近一次人工采纳或另存的记忆？'))return '已取消';
+            await undoSuggestion(chat,q.undo);return '已撤销上次建议写入';
+        });
+        if(q.updates)button(body,'审核已有条目变更',async()=>{
+            dialog.close();
+            try{const r=await reviewPendingExtractionUpdates(chat);globalThis.bbMemoryShowToast?.(r.summary,'info');}
+            catch(e){globalThis.bbMemoryShowToast?.(e.message,'error');}
+        },false);
         if(q.candidates.length)button(body,'审核新增候选',()=>{dialog.close();review(chat,q.candidates);},false);
         for(const i of q.issues){
-            const names={main:'主提取',rt:'实时与日程',schedule:'日程',details:'实时细节'};
-            const box=section(body,'第 '+i.floor+' 楼 · '+names[i.part]+' · '+i.reason);
+            const names={manual:'手动提取',main:'主提取',rt:'实时与日程',schedule:'日程',details:'实时细节'};
+            const box=section(body,(i.floor==null?'':'第 '+i.floor+' 楼 · ')+names[i.part]+' · '+i.reason);
             const clear=()=>removeIssue(chat,i.version,i.part);
-            const current=()=>sourceVersion(chat,[i.user,i.floor])===i.version;
+            const current=()=>sourceVersion(chat,i.origin?.floors||[i.user,i.floor])===i.version;
+            if(focusId&&(i.requestId||i.origin?.requestId)===focusId)box.open=true;
+            make(section(box,'原始回复'),'pre',i.raw||'未收到或旧版未保存原文');
+            if(i.temporary)make(box,'p','本机存储写入失败，此记录暂存于页面，刷新前请复制回复。');
             if(!current()){
                 button(box,'来源已变化，移除此记录',async()=>{await clear();});continue;
             }
@@ -148,9 +169,20 @@ export async function openControlPanel(chat,tab,review){
             input.placeholder='可粘贴完整 JSON 在本地校验并接收';input.value=i.raw;
             const run=async repair=>{
                 if(!current())throw Error('来源已变，请刷新');
-                if(i.part==='main'){
+                if(i.part==='manual'){
+                    verifyExtractionOrigin(chat,i.origin);
+                    const {extractFromContext}=await import('./auto-generator.js');
+                    const r=await extractFromContext(chat,'',{mode:i.mode,sourceInfo:i.sourceInfo,
+                        floors:i.origin.floors,sourceFloors:i.origin.floors,floor:i.floor,repair,originalRequestId:i.origin.requestId});
+                    if(r.failed)throw Error(r.error);
+                    if(i.mode==='switch'){
+                        const {markExchangeExtracted}=await import('./message-state.js');
+                        await markExchangeExtracted(i.origin.floors[0],i.floor,i.sourceInfo.sourceExchange,i.origin.floors.slice(1,-1));
+                    }
+                    await clear();
+                }else if(i.part==='main'){
                     const {reextractFloor}=await import('./auto-generator.js');
-                    await reextractFloor(chat,i.floor,{repair});
+                    await reextractFloor(chat,i.floor,{repair,originalRequestId:repair!=null?i.requestId:undefined});
                 }else{
                     const {extractRealtimeDetails}=await import('./realtime-memory.js');
                     const result=await extractRealtimeDetails(chat,{aiIndex:i.floor,aiMessage:SillyTavern.getContext().chat[i.floor].mes,hash:i.hash},
@@ -161,40 +193,75 @@ export async function openControlPanel(chat,tab,review){
                 return '本项已完成';
             };
             button(box,'校验并接收',()=>run(input.value));
-            button(box,'重新请求本项',()=>run(undefined));
+            if(getSettings().embeddingEnabled)make(box,'small','本地校验不重发提取，保存时可能调用向量接口。');
+            if(i.part!=='manual')button(box,'重新请求本项',()=>confirm('将重新调用模型，可能产生费用。继续？')?run(undefined):'已取消');
+            else make(box,'p','如需重新调用模型，请在原楼层范围重新手动提取。');
             button(box,'跳过',async()=>{
                 if(!current())throw Error('来源已变，请刷新');
                 if(!confirm('跳过本项，不再重试？'))return '已取消';
-                if(i.part==='main'){
+                if(i.part==='main'||i.mode==='switch'){
                     const {markExchangeMetaSkipped}=await import('./message-state.js');
-                    await markExchangeMetaSkipped(i.user,i.floor,i.hash,'manual');
+                    await markExchangeMetaSkipped(i.user??i.origin?.floors[0],i.floor,i.hash??i.sourceInfo?.sourceExchange,'manual',i.origin?.floors.slice(1,-1));
                 }
                 await clear();
             });
         }
-        for(const {op,base,id,slot} of q.suggestions||[]){
-            const box=section(body,'保护建议 · '+titleOf(base)+' · '+op.op);
-            make(box,'p',op.reason);
-            const keys=contentKeys(op.result).filter(k=>!['constructor','prototype','__proto__'].includes(k)&&!same(base[k],op.result[k]));
-            const values=Object.fromEntries(keys.map(k=>[k,op.result[k]]));
-            make(box,'p','原值 '+JSON.stringify(Object.fromEntries(keys.map(k=>[k,base[k]]))));
-            const input=make(box,'textarea',null,'text_pole');input.value=JSON.stringify(values,null,2);
-            const dismiss=async()=>{await changeQueue(chat,q=>{q.suggestions=q.suggestions.filter(r=>r.id!==id);});};
-            button(box,'保留原文',dismiss);
-            if(op.op==='rewrite'&&keys.length)button(box,'采纳编辑后的建议并保留锁',async()=>{
-                const patch=JSON.parse(input.value);
-                if(slot!==slotOf(chat)||!patch||!Object.keys(patch).length||Object.keys(patch).some(k=>!keys.includes(k)||typeof patch[k]!==typeof values[k]))throw Error('来源或字段不符');
-                await editManual(chat,op.pillar,base.id,patch,{expected:base,lock:base.manualLock});
-                await dismiss();
+        for(const item of q.suggestions){
+            const {op,base,id,origin,raw,reason}=item;
+            const floors=origin?.floors||[];
+            const title=titleOf(base)||'目标待核对';
+            const box=section(body,(floors.length?'第 '+floors.join('、')+' 楼':'提取建议')+' · '+title+
+                (base.memoryTier==='eternal'?' · 永恒':'')+' · '+({rewrite:'改写',merge:'合并',delete:'删除'}[op.op]||'待修正'));
+            box.className='bb-inbox-card';
+            make(box,'p',reason||'与人工保护内容冲突','bb-inbox-reason');
+            make(box,'p','模型依据　'+(raw?.reason||op.reason||'未提供'));
+            const show=(label,text)=>make(section(box,label),'pre',text||'未保存原文');
+            let stale=false;
+            if(floors.length){
+                try{
+                    verifyExtractionOrigin(chat,origin);
+                    show('查看来源楼层',floors.map(f=>'第 '+f+' 楼\n'+(SillyTavern.getContext().chat[f]?.mes||'未找到')).join('\n\n'));
+                }catch{stale=true;make(box,'p','来源已变化，仅可核对或移除。');}
+            }
+            const values=proposedChanges(item),fields=Object.keys(values);
+            const edits={};
+            for(const field of fields){
+                const format=v=>typeof v==='string'?v:JSON.stringify(v,null,2);
+                make(box,'strong',CORRECTION_FIELDS[field]||field);
+                make(box,'p','原文　'+(format(base[field])??'（未填写）'));
+                const input=make(make(box,'label','建议　'),'textarea',null,'text_pole');
+                input.value=format(values[field]);
+                input.readOnly=typeof values[field]!=='string';
+                edits[field]=input;
+            }
+            if(!fields.length&&item.targets?.length)show('核对关联目标',JSON.stringify(item.targets,null,2));
+            if(op.keepId)make(box,'p','校验后的合并保留方　'+op.keepId);
+            show('模型原始操作',JSON.stringify(raw??op,null,2));
+            show('查看同次完整输出',q.outputs[origin?.requestId]);
+            const usage=getSettings().apiMonitor&&origin?.requestId&&usageLog().find(r=>r.chat===String(chat)&&r.requestId===origin.requestId);
+            if(usage)make(box,'p','本次提取 · 预计输入 '+usage.input+' · 实报输入 / 输出 '+(usage.actualIn??'未知')+' / '+(usage.actualOut??'未知')+' tokens');
+            else make(box,'small','当前会话没有可关联的请求统计。');
+            make(box,'br');
+            button(box,'保留原文',()=>resolveSuggestion(chat,id,'dismiss'));
+            if(stale)continue;
+            button(box,'另存为新记忆',()=>{
+                const content=prompt('确认要另存的正文。原条目保持不变。',edits.content?.value||values.summary||values.event||JSON.stringify(raw?.result||values));
+                return content?.trim()?resolveSuggestion(chat,id,'save',content):'已取消';
             });
-            button(box,'另存为记忆',async()=>{
-                if(slot!==slotOf(chat))throw Error('来源存档不符');
-                const content=prompt('请确认要新增的正文',input.value);
-                if(!content?.trim())return '已取消';
-                await addMemory(chat,{title:String(titleOf(base)),content,source:'manual'});
-                await dismiss();
+            if(fields.length)button(box,'确认覆盖',()=>{
+                const patch=Object.fromEntries(fields.map(k=>[k,edits[k].readOnly?values[k]:edits[k].value]));
+                if(!confirm('确认用以下内容覆盖「'+title+'」？原等级和保护保持不变。\n'+JSON.stringify(patch,null,2)))return '已取消';
+                return resolveSuggestion(chat,id,'apply',patch);
             });
+            const fix=section(box,'修正操作或重新指定目标');
+            make(fix,'p','可在人工核验页查找条目 ID。修正后须再次审核。受保护的删除和合并需先在管理器处理保护。');
+            const input=make(fix,'textarea',null,'text_pole');
+            input.rows=7;input.value=JSON.stringify(raw??op,null,2);
+            button(fix,'重新校验操作',()=>resolveSuggestion(chat,id,'repair',JSON.parse(input.value)));
+            if(focusId&&origin?.requestId===focusId)box.open=true;
         }
+        if(!q.total)make(body,'p','当前存档没有待处理的提取结果。');
+        if(focusId)body.querySelector('details[open]')?.scrollIntoView({block:'nearest'});
     }
     async function locks(){
         const data=await readLibrary(chat);
@@ -213,6 +280,7 @@ export async function openControlPanel(chat,tab,review){
                 const box=section(list,labels[k]+' · '+(isProtected(row)?'🔒 ':'')+String(titleOf(row)).slice(0,100));
                 box.ontoggle=()=>{
                     if(!box.open||box.childElementCount>1)return;
+                    make(box,'p','ID　'+row.id);
                     const all=check(box,'整条锁定',lock.all);
                     make(box,'br');
                     const fields=contentKeys(row).map(key=>[key,check(box,(CORRECTION_FIELDS[key]||key)+' · '+String(JSON.stringify(row[key])).slice(0,60),lock.fields?.includes(key))]);

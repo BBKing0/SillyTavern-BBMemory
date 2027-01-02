@@ -747,8 +747,10 @@ export function parseCurationOps(rawText, options = {}) {
         };
     }
 
-    for (const raw of rawOps) {
+    for (const [position, raw] of rawOps.entries()) {
+        const origin = options.trackPositions ? { position } : {};
         const reject = (reason) => rejected.push({
+            ...origin,
             op: raw?.op, pillar: raw?.pillar, ids: normalizeIds(raw?.ids ?? raw?.id), reason,
         });
         if (!raw || typeof raw !== 'object') { reject('操作不是对象'); continue; }
@@ -787,6 +789,7 @@ export function parseCurationOps(rawText, options = {}) {
         const notes = [];
         let forceConfirm = false;
         const normalized = {
+            ...origin,
             op,
             pillar,
             ids,
