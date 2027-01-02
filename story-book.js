@@ -1,3 +1,4 @@
+import {storyReview} from './story-review.js';
 import {storyPolicy} from './story-policy.js';
 import {storyThemes} from './story-themes.js';
 import {story} from './story-rules.js';
@@ -56,7 +57,7 @@ export function openStoryBook(api){
     button(header,'手动建线',async()=>{await api.create();d.close();});
     button(header,'关闭',()=>d.close());
     const title=r=>r.name||r.title||r.event||r.label||r.text||r.id;
-    const tabs=['世界纪事','人物篇章','进行中故事','约定','已完结','待审核','视角与时间','作者校订','世界观报幕'];
+    const tabs=['世界纪事','阅读回顾','人物篇章','进行中故事','约定','已完结','待审核','视角与时间','作者校订','世界观报幕'];
     const controls=tabs.map(t=>button(nav,t,()=>render(t)));
     const actors=[['player','玩家'],['character','当前角色'],...(data.npc||[]).filter(n=>!n.knowledge&&story.visible(n,settings)).map(r=>['npc/'+r.id,r.name+' · '+r.id])];
     function render(tab){
@@ -67,6 +68,41 @@ export function openStoryBook(api){
         if(tab==='世界观报幕')return theme();
         if(tab==='待审核')return review();
         const s={...settings,storyView:perspective},scoped=storyPolicy.scope(data,s);
+        if(tab==='阅读回顾'){
+            const {events}=storyReview.project(data,s),tools=bar(main);
+            const sorting=field(tools,'阅读顺序','order',[['time','故事日期'],['floor','聊天楼层']]);
+            const filter=field(tools,'搜索证据','search','search','');
+            const panel=add(main,'div');
+            function draw(){
+                panel.replaceChildren();
+                const rows=events.filter(e=>e.evidence.includes(filter.value.trim()));
+                const chapters=[...storyReview.chapters(rows,sorting.value)];
+                say('当前视角 · '+rows.length+' 条来源 · '+chapters.length+' 组 · 同一里程碑只列一次');
+                if(!rows.length)add(panel,'p','没有可见证据。可更换关键词或检查视角与时间。');
+                let offset=0;
+                function more(){
+                    for(const [label,list] of chapters.slice(offset,offset+20)){
+                        const block=add(panel,'article');
+                        add(block,'h3',label+' · '+list.length+' 条');
+                        const turns=list.filter(e=>e.turn),open=list.filter(e=>['已提出','已接受','证据不足'].includes(e.status));
+                        if(turns.length)add(block,'p','转折 · '+turns[0].text);
+                        if(open.length)add(block,'p','待核对 · '+open.length+' 项');
+                        for(const e of list){
+                            const part=add(block,'details');
+                            add(part,'summary',[storyReview.stamp(e),e.status,e.text.slice(0,64)].filter(Boolean).join(' · '));
+                            add(part,'p',e.evidence);
+                            add(part,'small',e.restricted?'仅供当前视角阅读':e.id);
+                        }
+                    }
+                    offset+=20;
+                    if(offset<chapters.length){
+                        const next=button(panel,'继续阅读',()=>{next.remove();more();});
+                    }
+                }
+                more();
+            }
+            sorting.onchange=filter.oninput=draw;draw();return;
+        }
         if(tab==='视角与时间'){
             const p=add(main,'article'),row=bar(p);
             const actor=field(row,'当前视角','view',[['','公开视角'],...actors],perspective.actor||'');

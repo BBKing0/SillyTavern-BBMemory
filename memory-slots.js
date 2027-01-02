@@ -831,7 +831,7 @@ export async function exportSlot(charId, slotName) {
     for(const k of missingGroups(raw))delete cleanData[k];
     const vectorPack = await buildVectorPack('', cleanData, { sourceSlot: slotName });
     const archive = {
-        version: '9.6.9',
+        version: '9.7.0',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         source: 'slot',
@@ -1068,7 +1068,7 @@ export async function pushSlotVectorsToCloud(charId, slotName) {
     await normalizeDataEmbeddingsToRefs('', normalized);
     const vectorPack = await buildVectorPack('', normalized, { sourceSlot: name });
     const payload = {
-        version: '9.6.9',
+        version: '9.7.0',
         schema: 'bb-memory-cloud-vector-slot-v1',
         charId,
         slotName: name,
