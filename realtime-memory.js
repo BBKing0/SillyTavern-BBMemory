@@ -28,7 +28,8 @@ import {
     getItems, removeItem,
     getMilestones, addMilestone, removeMilestone,
 } from './memory-store.js';
-import { inOrder } from './extraction-safety.js';
+import { inOrder, newExtractionId } from './extraction-safety.js';
+import { noteUsage } from './usage-history.js';
 import { callCustomApi, callMainApi, cleanAiMessage, saveEntityWithDedup } from './auto-generator.js';
 import {
     DEFAULT_REALTIME_DETAIL_EXTRACT_PROMPT,
@@ -438,6 +439,16 @@ async function writeRealtimeDetails(chatId,details,context) {
  * @param {object} options { settings, apiMode, sceneHint }
  */
 export async function extractRealtimeDetails(chatId, exchange, options = {}) {
+    const requestId=options.originalRequestId||newExtractionId();
+    if(exchange)exchange.rtRequestId=requestId;
+    const result=await extractDetails(chatId,exchange,{...options,requestId});
+    if(!result.skipped)await noteUsage(requestId,{
+        repaired:options.repair!=null?1:0,added:result.saved?.length||0,updated:result.updated?.length||0,
+        outcome:result.ok?undefined:result.failureStage||'解析失败',resolve:result.ok
+    });
+    return result;
+}
+async function extractDetails(chatId, exchange, options) {
     const settings = options.settings || getSettings();
     const result = {
         ok: false, skipped: false, reason: '', saved: [], updated: [], retired: [], rejected: [],
@@ -487,10 +498,12 @@ export async function extractRealtimeDetails(chatId, exchange, options = {}) {
     let rawText = '';
     try {
         options.verify?.();
-        rawText = options.repair ?? await api.call(prompt, { isMerged:true,kind:'实时与日程',batch:options.batch,verify:options.verify });
+        rawText = options.repair ?? await api.call(prompt, { isMerged:true,requestId:options.requestId,holdAnomaly:true,confirmRetry:options.confirmRetry,retry:options.confirmRetry,
+            floors:[floor],version:exchange.version,kind:'实时与日程',batch:options.batch,verify:options.verify });
         options.verify?.();
     } catch (e) {
         result.durationMs = Date.now() - startedAt;
+        result.failureStage='待修复';
         result.raw=e.raw;
         result.error = `实时细节抓取失败：${e.message}`;
         if (settings.debugLogging) console.warn('[BB-Memory]', result.error);
@@ -563,6 +576,7 @@ export async function extractRealtimeDetails(chatId, exchange, options = {}) {
                 + `（${api.mode} API，${result.durationMs}ms）`);
         }
     } catch (e) {
+        result.raw=rawText;result.failureStage='写入失败';
         result.error = `实时细节写入失败：${e.message}`;
         console.warn('[BB-Memory]', result.error);
     }

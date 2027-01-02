@@ -5,7 +5,7 @@ import { userStorageKey, initializeUserStorage, watchUserSession } from './user-
 import { openMemoryOrganization, configureMemoryOrganization } from './memory-organization.js';
 import { captureInjectionContext, initInjectionContextTracking } from './extraction-context.js';
 /**
- * index.js —— BB-Memory v9.6.8 主入口
+ * index.js —— BB-Memory v9.6.9 主入口
  *
  * 五柱架构编排器：NPC档案 / 物品栏 / 里程碑 / 记忆条目 / 实时记忆。
  * 负责初始化、拦截器、UI、斜杠命令。
@@ -137,9 +137,10 @@ let chatSwitchSuppressDeletesUntil = 0;
 let sidebarRefreshTimer = null;
 const handledChatSwitchPrompts = new Set();
 
-const SETTINGS_EXPORT_VERSION = '9.6.8';
+const SETTINGS_EXPORT_VERSION = '9.6.9';
 const SETTINGS_EXPORT_KEYS = [
     'enabled',
+    'usageDays','usageDailyBudget','usagePrices','reviewReminderDays','guardOutput','guardOutputRatio','extractOutputLimit','realtimeOutputLimit','curationOutputLimit','summaryOutputLimit',
     'backupTimeoutSeconds','autoLockEdits','shortReplyChars','longEmptyChars','apiMonitor','apiGuard','guardAbsolute','guardBatch','guardRatio','guardMinimum','guardWindow','apiContextLimit',
     'extractionUpdateConfirm', 'extractionRecentMemoryCount', 'dailyMemoryScoreMultiplier', 'dailyMemoryFullSimilarity', 'eventTimeOrder', 'timelineSummaryScope', 'timelineSummaryTimelineId', 'timelineSummaryReminderExchanges',
     'worldEnabled','worldMode','worldReport','worldProtection','worldReveal','worldChars','worldPace','clueNarrative',
@@ -1072,7 +1073,7 @@ function showFloatingReviewPanel(chatId, candidates) {
         showToast(`已保留到提取待办，${state.length} 条候选未保存`, 'info');
     });
     discardBtn.addEventListener('click', async () => {
-        try {await clearPendingAutoCandidates(chatId,state);}catch(e){showToast(e.message,'error');return;}
+        try {await clearPendingAutoCandidates(chatId,state,true);}catch(e){showToast(e.message,'error');return;}
         overlay.remove();
         showToast(`已丢弃 ${state.length} 条候选`, 'info');
     });
@@ -2513,6 +2514,7 @@ function bindSidebarEvents() {
         const {openDisplay}=await import('./hit-editor.js');
         openDisplay(getChatId()).catch(e=>showToast(e.message,'error'));
     });
+    document.querySelector('#bb_usage_open')?.addEventListener('click',()=>openSafetyCenter(getChatId(),'消耗'));
     document.querySelector('#bb_reliability')?.addEventListener('click',()=>openSafetyCenter(getChatId(),'提取待办'));
     document.querySelector('#bb_extraction_review_updates_btn')?.addEventListener('click', async function () {
         const chatId = getChatId();
@@ -4084,6 +4086,8 @@ function registerSlashCommands() {
         for (let j = floor - 1; j >= 0; j--) {
             if (chat[j].is_user && chat[j].mes) { userMsg = chat[j].mes; break; }
         }
+        const {confirmFloorReplacement}=await import('./auto-generator.js');
+        if(!await confirmFloorReplacement(chatId,floor,userMsg,aiMsg.mes||'')){showToast('已取消，保留旧记忆','info');return;}
         // 先删除旧记忆，再重新提取
         const { computeExchangeHash } = await import('./message-state.js');
         const exchangeHash = computeExchangeHash(userMsg, aiMsg.mes || '');
@@ -4785,7 +4789,7 @@ async function handleFloatingMenuAction(action) {
                         chat[floor]._bbmem_pendingExtraction = true;
                     }
                     showToast(`正在重新提取第 ${floor} 层...`, 'info');
-                    await reextractFloor(chatId, floor, { mode: 'retry' });
+                    await reextractFloor(chatId, floor, { mode: 'retry',confirmRetry:true });
                     showToast(`第 ${floor} 层重新提取完成`, 'success');
                 }
             } catch (e) {
@@ -4880,7 +4884,7 @@ async function handleFloatingMenuAction(action) {
 async function init() {
     try { await initializeUserStorage(); watchUserSession(); }
     catch (error) { showToast(error.message, 'error'); _bbInitCalled = false; return; }
-    console.log('[BB-Memory] v9.6.8 初始化开始...');
+    console.log('[BB-Memory] v9.6.9 初始化开始...');
 
     // 确保默认设置
     getSettings();
@@ -5080,7 +5084,7 @@ async function init() {
         refreshExtractionFloorStatus();
     }, 500);
 
-    console.log('[BB-Memory] v9.6.8 初始化完成');
+    console.log('[BB-Memory] v9.6.9 初始化完成');
 }
 
 // v6.1: MutationObserver 监听 .mes 删除事件 → 自动清理关联记忆

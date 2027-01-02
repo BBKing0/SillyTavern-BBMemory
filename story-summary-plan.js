@@ -1,4 +1,6 @@
 /** v9.5.0 按明确的时间线关联逐线总结，线内按输入预算分片。 */
+import { noteUsage } from './usage-history.js';
+import { newExtractionId } from './extraction-safety.js';
 import { callMainApi, callCustomApi } from './auto-generator.js';
 
 export function parseSummaryJson(response) {
@@ -93,9 +95,9 @@ function relatedContext(source, timeline, milestones) {
 export async function generateSummaryBatches(timeline, milestones, settings, options) {
     const api = settings.timelineCompressionApi === 'custom' ? callCustomApi : callMainApi;
     const budget={};
-    const request = async prompt => {
+    const request = async (prompt,requestId,retry) => {
         options.alive();
-        const response = await api(prompt, { kind:"剧情总结", batch:budget, isMerged: true, maxTokens: Number(settings.timelineCompressionMaxTokens) || 64000,
+        const response = await api(prompt, { kind:"剧情总结", batch:budget, requestId,retry,holdAnomaly:true,isMerged: true, maxTokens: Number(settings.timelineCompressionMaxTokens) || 64000,
             rejectTruncated: true, timeoutMs: (Number(settings.timelineSummaryTimeoutSeconds) || 180) * 1000 });
         options.alive();
         return parseSummaryJson(response);
@@ -113,9 +115,9 @@ export async function generateSummaryBatches(timeline, milestones, settings, opt
     });
     const results = [], failures = []; let done = 0;
     const run = async (job, depth = 0) => {
-        const source = materialize(job.units);
+        const source = materialize(job.units),requestId=newExtractionId();
         try {
-            const draft = await request(options.prompt(source.timeline, source.milestones, job.name, job.context(source)));
+            const draft = await request(options.prompt(source.timeline, source.milestones, job.name, job.context(source)),requestId,depth>0);
             const ops = await options.parse(draft, source.timeline, source.milestones);
             // 每个获准条目都必须明确返回，防止某一片段被静默略过。
             for (const [pillar, entries] of [['timeline', source.timeline], ['milestone', source.milestones]]) {
@@ -126,7 +128,8 @@ export async function generateSummaryBatches(timeline, milestones, settings, opt
             results.push({ ...job, ...source, ops });
         } catch (error) {
             options.alive();
-            if (!error.blocked && job.units.length > 1 && depth < Math.max(0, Math.min(5, Number(settings.timelineSummarySplitRetries) || 0))) {
+            if(!error.truncated&&!error.blocked&&!error.held)await noteUsage(requestId,{outcome:'解析失败'});
+            if (!error.blocked && !error.truncated && !error.held && !/截断|未完整结束/.test(error.message) && job.units.length > 1 && depth < Math.max(0, Math.min(5, Number(settings.timelineSummarySplitRetries) || 0))) {
                 options.onProgress?.(`“${job.name}”输出失败，拆小片段重试：${error.message}`);
                 const mid = Math.ceil(job.units.length / 2);
                 await run({ ...job, units:job.units.slice(0,mid) }, depth + 1);
@@ -136,6 +139,7 @@ export async function generateSummaryBatches(timeline, milestones, settings, opt
     };
     for (const [index, group] of groups.entries()) {
         const lineJobs = jobs.filter(job => job.key === group.key);
+        budget.parallel=lineJobs.length>1&&Number(settings.timelineSummaryParallel)>1;
         let cursor = 0;
         options.onProgress?.(`第 ${index + 1}/${groups.length} 条线：“${group.name}”，${lineJobs.length} 个片段`);
         await Promise.all(Array.from({ length:Math.min(lineJobs.length, Math.max(1, Math.min(8, Number(settings.timelineSummaryParallel) || 2))) }, async () => {

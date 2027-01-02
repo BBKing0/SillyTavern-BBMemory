@@ -1,9 +1,11 @@
 import { getSettings, updateSettings } from './memory-store.js';
 import { getUserLocalForage } from './user-storage.js';
 import { usageLog } from './api-monitor.js';
+import { priceEditor, showUsage } from './usage-panel.js';
+import { usageHistory, noteUsage } from './usage-history.js';
 import { inbox, resolveSuggestion, proposedChanges, undoSuggestion } from './extraction-review.js';
 import { verifyExtractionOrigin, reviewPendingExtractionUpdates } from './extraction-updates.js';
-import { removeIssue, watchSource, sourceVersion } from './extraction-safety.js';
+import { changeQueue, storeIssue, removeIssue, watchSource, sourceVersion } from './extraction-safety.js';
 import { editManual, readLibrary, recoverCommit, undoLibrary } from './library-ops.js';
 import { groups, contentKeys, isProtected, rowsOf, same } from './protection.js';
 import { CORRECTION_FIELDS } from './memory-correction.js';
@@ -77,35 +79,51 @@ export async function openControlPanel(chat,tab,review,focusId){
     }
     function settings(){
         const s=getSettings(),inputs={};
-        for(const [k,label] of Object.entries({autoLockEdits:'手动编辑后保护改动字段',apiMonitor:'显示请求统计',apiGuard:'启用异常用量保护'}))
+        for(const [k,label] of Object.entries({autoLockEdits:'手动编辑后保护改动字段',apiMonitor:'记录本机消耗历史',apiGuard:'启用异常用量保护'}))
             inputs[k]=check(body,label,s[k]);
-        make(body,'p','仅本机估算，无额外模型调用。关闭统计显示时，保护仍可在本页会话内保留有限计数。0 表示关闭相应门槛。');
+        make(body,'p','记录本机用量不增加模型调用。关闭后停止保存新统计，异常保护可继续使用本页计数。今日预算需要开启记录。');
+        const limits=section(body,'输出上限与预算保护');
+        limits.open=true;
+        make(limits,'p','发送前检查预计输入和模型容量。输出上限随请求发送，0 沿用原设置。已有更低上限时取较低值。主 API 是否采用上限由酒馆与模型决定。');
+        const storage=section(body,'统计保留与待办原文');
+        make(storage,'p','按本地日期清理过期统计。待办原文只提醒，不自动删除。清理后无法恢复原始输出。');
+        function numeric(host,k,label,min=0,max=10000000){
+            const el=make(make(host,'label',label),'input',null,'text_pole');
+            Object.assign(el,{type:'number',min,max,value:s[k]});inputs[k]=el;
+        }
+        for(const [k,label] of Object.entries({extractOutputLimit:'主提取和初始化',realtimeOutputLimit:'实时与日程',curationOutputLimit:'整理与时间线组织',summaryOutputLimit:'剧情总结与传记'}))numeric(limits,k,label);
+        make(limits,'p','今日预算按本机当前账号计算，使用实报或可用估算。未知输出不计。超过时发送前询问。0 关闭。');
+        numeric(limits,'usageDailyBudget','今日 tokens 提醒预算',0,10000000000);
+        make(limits,'p','以下为返回后的实报输出提醒。超出时提取结果留待核对，已发生的费用无法撤回。0 关闭。');
+        numeric(limits,'guardOutput','单次输出提醒');
+        numeric(limits,'guardOutputRatio','相对近期输出中位数倍数');
+        numeric(storage,'usageDays','历史保留天数',1,3650);
+        numeric(storage,'reviewReminderDays','待办原文清理提醒天数（0 关闭）',0,3650);
+        const getPrices=priceEditor(body,make,section);
+        make(body,'h4','输入保护与常规设置');
         for(const [k,label] of Object.entries({backupTimeoutSeconds:'酒馆保存超时秒数（1–600）',shortReplyChars:'短回复提醒（字符）',longEmptyChars:'长文无新增提醒（字符）',guardAbsolute:'单次输入',guardBatch:'整批输入',guardRatio:'相对中位数倍率',guardMinimum:'倍率报警最低输入',guardWindow:'历史样本数（1–200）',apiContextLimit:'模型容量含预留输出（未知填 0）'})){
             const input=make(make(body,'label',label),'input',null,'text_pole');
             Object.assign(input,{type:'number',min:['backupTimeoutSeconds','guardWindow'].includes(k)?1:0,max:k==='guardWindow'?200:k==='backupTimeoutSeconds'?600:10000000,value:s[k]});
             inputs[k]=input;
         }
         make(body,'br');
-        button(body,'保存设置',()=>{
-            const patch={};
+        button(body,'保存设置',async()=>{
+            const patch={usagePrices:getPrices()};
             for(const [k,v] of Object.entries(inputs)){
                 if(v.type==='number'&&(!v.value||!v.checkValidity()))throw Error('请检查 '+v.parentElement.textContent);
                 patch[k]=v.type==='number'?v.valueAsNumber:v.checked;
             }
-            updateSettings(patch);return '已保存设置';
+            if(patch.usageDays<s.usageDays&&!confirm('缩短期限将清除过期消耗统计，待办不受影响。确认保存？'))return '已取消';
+            updateSettings(patch);
+            if(patch.apiMonitor)await usageHistory();
+            return '已保存设置';
         });
     }
     function usage(){
-        const s=getSettings();
-        make(body,'p','主对话记忆预算 '+s.tokenBudget+'（'+s.tokenBudgetMode+'） · 单次保护 '+(s.apiGuard?s.guardAbsolute||'关闭':'关闭')+' · 模型容量 '+(s.apiContextLimit||'未知'));
-        if(!s.apiMonitor){make(body,'p','统计显示已关闭');return;}
-        const rows=usageLog().filter(r=>r.chat===String(chat));
-        make(body,'p','本页会话近期 '+rows.length+' 次尝试。仅统计扩展提交的内容，主 API 可能另外拼接上下文。');
-        for(const batch of new Set(rows.map(r=>r.batch))){
-            const list=rows.filter(r=>r.batch===batch),sent=list.filter(r=>r.status!=='暂缓');
-            const box=section(body,'批次 '+batch+' · '+sent.length+' 次发送 · 预计输入 '+sent.reduce((n,r)=>n+r.input,0)+' tokens · '+list[0].kind);
-            for(const r of list)make(box,'p',[new Date(r.at).toLocaleTimeString(),r.kind,r.model,r.status,'估算 '+r.input,'实报输入 / 输出 '+(r.actualIn??'—')+' / '+(r.actualOut??'—'),r.sizes+' 字符',r.exception].filter(Boolean).join(' · '));
-        }
+        return showUsage({body,button,make,verify,review:id=>{
+            focusId=id;tab='提取待办';
+            void render().catch(e=>{status.textContent=e.message;});
+        }});
     }
     async function storage(){
         const lf=getUserLocalForage(),library=await readLibrary(chat);
@@ -144,6 +162,9 @@ export async function openControlPanel(chat,tab,review,focusId){
         const q=await inbox(chat);
         verify();
         make(body,'p','新增待审 '+q.candidates.length+' · 变更待审 '+q.updates+' · 保护或异常建议 '+q.suggestions.length+' · 待修复 '+q.issues.length);
+        const days=getSettings().reviewReminderDays;
+        const due=days&&[...q.suggestions,...q.issues].filter(r=>(r.createdAt||r.at)<Date.now()-days*86400000).length;
+        if(due)make(body,'p',due+' 项待办已保留至少 '+days+' 天。请先核对，清理原文后无法恢复。','bb-inbox-reason');
         if(q.undo)button(body,'撤销上次建议写入',async()=>{
             if(!confirm('撤销最近一次人工采纳或另存的记忆？'))return '已取消';
             await undoSuggestion(chat,q.undo);return '已撤销上次建议写入';
@@ -161,6 +182,15 @@ export async function openControlPanel(chat,tab,review,focusId){
             const current=()=>sourceVersion(chat,i.origin?.floors||[i.user,i.floor])===i.version;
             if(focusId&&(i.requestId||i.origin?.requestId)===focusId)box.open=true;
             make(section(box,'原始回复'),'pre',i.raw||'未收到或旧版未保存原文');
+            if(i.raw)button(box,'清除这份原始回复',async()=>{
+                if(!confirm('清除后需自行粘贴 JSON 或重新请求。保留待办记录，继续清除？'))return '已取消';
+                await changeQueue(chat,data=>{
+                    const record=data.issues.find(r=>r.part===i.part&&r.version===i.version&&r.raw===i.raw);
+                    if(!record)throw Error('记录已变，请刷新');
+                    record.raw='';
+                },verify);
+                return '已清理原始回复';
+            });
             if(i.temporary)make(box,'p','本机存储写入失败，此记录暂存于页面，刷新前请复制回复。');
             if(!current()){
                 button(box,'来源已变化，移除此记录',async()=>{await clear();});continue;
@@ -182,11 +212,17 @@ export async function openControlPanel(chat,tab,review,focusId){
                     await clear();
                 }else if(i.part==='main'){
                     const {reextractFloor}=await import('./auto-generator.js');
-                    await reextractFloor(chat,i.floor,{repair,originalRequestId:repair!=null?i.requestId:undefined});
+                    await reextractFloor(chat,i.floor,{repair,confirmRetry:repair==null,originalRequestId:repair!=null?i.requestId:undefined});
                 }else{
                     const {extractRealtimeDetails}=await import('./realtime-memory.js');
-                    const result=await extractRealtimeDetails(chat,{aiIndex:i.floor,aiMessage:SillyTavern.getContext().chat[i.floor].mes,hash:i.hash},
-                        {settings:getSettings(),verify:watchSource(chat,[i.user,i.floor]),only:i.part,repair});
+                    const exchange={aiIndex:i.floor,aiMessage:SillyTavern.getContext().chat[i.floor].mes,hash:i.hash,version:i.version};
+                    const result=await extractRealtimeDetails(chat,exchange,
+                        {settings:getSettings(),verify:watchSource(chat,[i.user,i.floor]),only:i.part,repair,confirmRetry:repair==null,originalRequestId:repair!=null?i.requestId:undefined});
+                    if(result.error&&repair==null&&result.raw){
+                        verify();
+                        if(!current())throw Error('来源已变，请刷新');
+                        await storeIssue(chat,{...i,raw:result.raw,at:Date.now(),reason:result.error,requestId:exchange.rtRequestId},watchSource(chat,[i.user,i.floor]));
+                    }
                     if(result.error||!result.ok)throw Error(result.error||result.reason||'未启用');
                     await clear();
                 }
@@ -194,7 +230,14 @@ export async function openControlPanel(chat,tab,review,focusId){
             };
             button(box,'校验并接收',()=>run(input.value));
             if(getSettings().embeddingEnabled)make(box,'small','本地校验不重发提取，保存时可能调用向量接口。');
-            if(i.part!=='manual')button(box,'重新请求本项',()=>confirm('将重新调用模型，可能产生费用。继续？')?run(undefined):'已取消');
+            if(i.part!=='manual')button(box,'重新请求本项',async()=>{
+                try{return await run(undefined);}
+                catch(error){
+                    // A failed retry may have supplied a new partial reply and a new request ID.
+                    if(dialog.open&&current())await render();
+                    throw error;
+                }
+            });
             else make(box,'p','如需重新调用模型，请在原楼层范围重新手动提取。');
             button(box,'跳过',async()=>{
                 if(!current())throw Error('来源已变，请刷新');
@@ -204,6 +247,7 @@ export async function openControlPanel(chat,tab,review,focusId){
                     await markExchangeMetaSkipped(i.user??i.origin?.floors[0],i.floor,i.hash??i.sourceInfo?.sourceExchange,'manual',i.origin?.floors.slice(1,-1));
                 }
                 await clear();
+                await noteUsage(i.requestId||i.origin?.requestId,{outcome:'已跳过'});
             });
         }
         for(const item of q.suggestions){
@@ -238,6 +282,11 @@ export async function openControlPanel(chat,tab,review,focusId){
             if(op.keepId)make(box,'p','校验后的合并保留方　'+op.keepId);
             show('模型原始操作',JSON.stringify(raw??op,null,2));
             show('查看同次完整输出',q.outputs[origin?.requestId]);
+            if(q.outputs[origin?.requestId])button(box,'清理同次完整输出',async()=>{
+                if(!confirm('同一请求的所有建议都将不再显示完整回复。保留各项操作及修改依据，确认清理？'))return '已取消';
+                await changeQueue(chat,data=>{if(data.outputs)delete data.outputs[origin.requestId];},verify);
+                return '已清理完整输出';
+            });
             const usage=getSettings().apiMonitor&&origin?.requestId&&usageLog().find(r=>r.chat===String(chat)&&r.requestId===origin.requestId);
             if(usage)make(box,'p','本次提取 · 预计输入 '+usage.input+' · 实报输入 / 输出 '+(usage.actualIn??'未知')+' / '+(usage.actualOut??'未知')+' tokens');
             else make(box,'small','当前会话没有可关联的请求统计。');

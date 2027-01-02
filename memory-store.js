@@ -120,6 +120,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     contextWindowExchanges: 3,
     extractionUpdateConfirm: true,
     autoLockEdits:true, shortReplyChars: 20, longEmptyChars: 8000,
+    usageDays:30, usageDailyBudget:0, usagePrices:[], reviewReminderDays:30,
+    guardOutput:0, guardOutputRatio:0,
+    extractOutputLimit:0, realtimeOutputLimit:0, curationOutputLimit:0, summaryOutputLimit:0,
     apiMonitor:true, apiGuard:true, guardAbsolute:64000, guardBatch:96000,
     guardRatio:5, guardMinimum:16000, guardWindow:30, apiContextLimit:0,
     extractionRecentMemoryCount: 5,
@@ -1833,7 +1836,7 @@ export async function clearAllData(chatId,{localOnly=false}={}) {
     const ctx = getContext();
     if (!ctx.chatMetadata) ctx.chatMetadata = {};
     ctx.chatMetadata[BACKUP_METADATA_KEY] = JSON.stringify({
-        version: '9.6.8',
+        version: '9.6.9',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2215,7 +2218,7 @@ export async function exportMemoriesToChatMetadata(chatId, options = {}) {
         realtime,
     };
     const backup = {
-        version: '9.6.8',
+        version: '9.6.9',
         schema: 'bb-memory-vector-ref-v1',
         timestamp: Date.now(),
         embeddingsIncluded: false,
@@ -2416,7 +2419,7 @@ async function restoreClueBoardBackup(chatId, backupBoard, idMaps = {}) {
 
 async function restoreBackupPayload(chatId, backup) {
     if (!backup || typeof backup !== 'object') return { restored: 0, skipped: 0, merged: 0 };
-    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5','9.6.6','9.6.7','9.6.8'].includes(backup.version)&&backup.data){
+    if(backup.schema==='bb-memory-vector-ref-v1'&&['9.6.0','9.6.2','9.6.3','9.6.4','9.6.5','9.6.6','9.6.7','9.6.8','9.6.9'].includes(backup.version)&&backup.data){
         const {readLibrary,commitLibrary}=await import('./library-ops.js');
         const {previewArchive}=await import('./studio-import.js');
         const {watchSource}=await import('./extraction-safety.js');
@@ -3043,7 +3046,7 @@ export async function exportMemories(chatId) {
     const recentInjections=settings.studioStatsEnabled?(await import('./extraction-context.js')).recentInjections(chatId,getContext().chat,settings.studioStatsWindow):null;
     return JSON.stringify({
         ...(recentInjections?{recentInjections}:{}),
-        version: '9.6.8',
+        version: '9.6.9',
         schema: 'bb-memory-vector-ref-v1',
         exportedAt: Date.now(),
         origin:(await import('./library-ops.js')).librarySource(chatId),

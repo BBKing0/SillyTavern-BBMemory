@@ -30,7 +30,7 @@ export async function recoverCommit(chat,rollback) {
     }
     await lf.removeItem(journalKey(chat));
 }
-export function commitLibrary(chat,prev,next,{restore=false,undo=true,reviewId,verify=watchSource(chat)}={}) {
+export function commitLibrary(chat,prev,next,{restore=false,undo=true,reviewId,reviewUsage,verify=watchSource(chat)}={}) {
     return inOrder('commit:'+chat,async()=>{
         const lf=getUserLocalForage();
         verify();
@@ -47,7 +47,7 @@ export function commitLibrary(chat,prev,next,{restore=false,undo=true,reviewId,v
         const fresh=referenceErrors(next).filter(x=>!oldErrors.has(x));
         if(fresh.length)throw Error('缺失关联，请先补齐依赖：'+fresh.slice(0,3).join('、'));
         for(const k of keys)if(!same(await lf.getItem(libraryKeys[k]+chat),prev[k]??null))throw Error('资料已变化，请刷新 '+k);
-        const journal={changes,restore,reviewId,at:Date.now(),source:librarySource(chat)};
+        const journal={changes,restore,reviewId,reviewUsage,at:Date.now(),source:librarySource(chat)};
         await lf.setItem(journalKey(chat),journal);
         const written={};
         try {

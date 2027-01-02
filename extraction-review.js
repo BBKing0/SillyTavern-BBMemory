@@ -1,4 +1,5 @@
 // The review queue belongs to the local account. Never persist model replies to a chat backup.
+import { noteUsage } from './usage-history.js';
 import { changeQueue, inOrder, readQueue, watchSource } from './extraction-safety.js';
 import { extractionOrigin, listPendingExtractionUpdates, parseExtractionUpdates, processExtractionUpdates,
     serializeExtractionWrite, verifyExtractionOrigin } from './extraction-updates.js';
@@ -65,6 +66,7 @@ export function resolveSuggestion(chat,id,action,value) {
         if(!item)throw Error('建议已经处理或不属于当前档');
         if(action==='dismiss'||q.undo===id){
             await finish(chat,item,guard);
+            if(q.undo!==id)await noteUsage(item.origin?.requestId,{pending:-1,kept:1,resolve:true});
             return q.undo===id?'已完成之前的保存，未重复写入':'已保留原文';
         }
         const verify=()=>{guard();verifyExtractionOrigin(chat,item.origin);};
@@ -104,7 +106,8 @@ export function resolveSuggestion(chat,id,action,value) {
                 row.embedding=null;row.embeddingRef=null;row.updatedAt=Date.now();
             }else throw Error('未知审核操作');
             // Only this single explicitly reviewed rewrite can override a field lock.
-            await commitLibrary(chat,before,next,{reviewId:id,restore:action==='apply',verify});
+            await commitLibrary(chat,before,next,{reviewId:id,reviewUsage:{requestId:item.origin?.requestId,action},restore:action==='apply',verify});
+            await noteUsage(item.origin?.requestId,{pending:-1,added:action==='save'?1:0,updated:action==='apply'?1:0,resolve:true});
             await finish(chat,item,verify);
             return action==='apply'?'已应用，保留原等级与保护，可撤销':'已另存为新记忆，原文未变，可撤销';
         });
@@ -112,5 +115,10 @@ export function resolveSuggestion(chat,id,action,value) {
 }
 
 export function undoSuggestion(chat,id){
-    return inOrder('review:'+chat,()=>undoLibrary(chat,id));
+    return inOrder('review:'+chat,async()=>{
+        const last=await getUserLocalForage().getItem('bb_review_undo_'+chat);
+        await undoLibrary(chat,id);
+        const u=last?.reviewUsage;
+        if(u)await noteUsage(u.requestId,{outcome:'已撤销',added:u.action==='save'?-1:0,updated:u.action==='apply'?-1:0});
+    });
 }

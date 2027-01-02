@@ -48,6 +48,8 @@ import { formatTimelineSummaryTime } from './timeline-display.js';
 // ═══════════════════════════════════════════════════════════
 
 /** 整理师支持的柱。键名与 memory-agent.js / 设置项保持一致。 */
+import { newExtractionId } from './extraction-safety.js';
+import { noteUsage } from './usage-history.js';
 import { mountCurationEditor, classifyCurationOps } from './curation-editor.js';
 export const CURATION_PILLARS = Object.freeze(['mem', 'npc', 'item', 'milestone', 'timeline']);
 
@@ -972,8 +974,9 @@ export async function runCuration(chatId, groups, options = {}) {
 
     const startedAt = Date.now();
     let rawText = '';
+    const requestId=newExtractionId();
     try {
-        rawText = await api.call(prompt, { kind:"整理", isMerged: true });
+        rawText = await api.call(prompt, { kind:"整理", requestId, batch:options.batch, isMerged: true });
     } catch (e) {
         return { ...base, durationMs: Date.now() - startedAt, error: `整理 API 调用失败：${e.message}` };
     }
@@ -993,6 +996,9 @@ export async function runCuration(chatId, groups, options = {}) {
         if (rejected.length) console.warn('[BB-Memory] 被拦截的整理操作:', rejected);
     }
 
+    const actionable=ops.filter(op=>op.op!=='keep');
+    for(const op of actionable)op.curationRequestId=requestId;
+    await noteUsage(requestId,{outcome:actionable.length?'待审核':rejected.length?'解析失败':'无新增',pending:actionable.length});
     return { ...base, ok: true, ops, rejected };
 }
 
@@ -1623,8 +1629,10 @@ export async function applyCurationOps(chatId, ops, options = {}) {
                 createdIdsByPillar[pillar] = [...(createdIdsByPillar[pillar] || []), ...outcome.createdIds];
             }
             result.applied.push({ op: op.op, pillar: op.pillar, ids: op.ids, auth: op.auth, reason: op.reason });
+            if(op.curationRequestId)await noteUsage(op.curationRequestId,{updated:1,pending:-1,resolve:true});
             if (op.auth === 'notify') result.notified.push(op);
         } catch (e) {
+            if(op.curationRequestId)await noteUsage(op.curationRequestId,{outcome:'写入失败',pending:-1});
             result.failed.push({ op: op.op, pillar: op.pillar, ids: op.ids, error: e.message });
             console.warn(`[BB-Memory] 整理操作失败（${op.op} ${op.ids.join(',')}）:`, e);
         }
@@ -2035,12 +2043,13 @@ export async function runFullLibraryCuration(chatId, options = {}) {
             phase: 'ai', current: 0, total: chunks.length,
             message: `已启动 ${Math.min(report.parallel, chunks.length)} 个并行审查请求`,
         });
+        const usageBatch={parallel:report.parallel>1&&chunks.length>1};
         const outcomes = await runCurationTasksConcurrently(
             chunks,
             report.parallel,
             async chunk => {
                 return runCuration(chatId, chunk, {
-                    settings,
+                    settings,batch:usageBatch,
                     apiMode: options.apiMode,
                     auditMode: mode === 'all',
                     allowSingletons: mode === 'all',
@@ -2076,6 +2085,11 @@ export async function runFullLibraryCuration(chatId, options = {}) {
     // ── 3. 全库整理一律过审核面板 ──
     options.onProgress?.({ phase: 'review', message: `${report.ops.length} 项待确认` });
     report.reviewResult = await openCurationReviewPanel(chatId, report.ops, { settings });
+    const written=report.reviewResult?.applyResult;
+    const processed=[...(written?.applied||[]),...(written?.failed||[])];
+    for(const op of report.ops)if(op.curationRequestId&&!processed.some(r=>r.pillar===op.pillar&&r.op===op.op&&r.ids.join(',')===op.ids.join(','))){
+        await noteUsage(op.curationRequestId,{pending:-1,kept:1,resolve:true});
+    }
     report.ok = true;
     const applied = report.reviewResult?.applyResult?.summary || '未应用任何改动';
     report.summary = `${mode === 'all' ? '全部审查' : '疑似重复整理'}：AI 提出 ${report.ops.length} 项，${applied}`

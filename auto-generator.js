@@ -1,6 +1,7 @@
 import { story } from './story-rules.js';
 import { prepareInserts } from './library-ops.js';
-import { monitored } from './api-monitor.js';
+import { noteUsage } from './usage-history.js';
+import { monitored, estimate, requestLimit } from './api-monitor.js';
 ﻿/**
  * auto-generator.js —— BB-Memory v5.0 自动提取系统
  *
@@ -466,10 +467,10 @@ export async function callMainApi(prompt, options = {}) {
         getPromptTemplate(getSettings(), 'extract.apiJsonSystem', DEFAULT_API_JSON_SYSTEM_PROMPT),
         { formatHint }
     );
-    return monitored('主 API',{系统:systemPrompt,提示:prompt},options,async()=>generateRaw({
+    return monitored('主 API',{系统:systemPrompt,提示:prompt},{...options,route:'主 API'},async(_,limit)=>generateRaw({
         systemPrompt,
         prompt,
-        ...(options.maxTokens ? { responseLength: options.maxTokens } : {}),
+        ...(limit ? { responseLength: limit } : {}),
     }));
 }
 
@@ -487,7 +488,7 @@ export async function callCustomApi(prompt, options = {}) {
         { formatHint }
     );
 
-    return monitored(autoGenModel||'gpt-3.5-turbo',{系统:systemPrompt,提示:prompt},options,async capture=>{
+    return monitored(autoGenModel||'gpt-3.5-turbo',{系统:systemPrompt,提示:prompt},options,async(capture,limit)=>{
     const response = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: {
@@ -501,7 +502,7 @@ export async function callCustomApi(prompt, options = {}) {
                 { role: 'user', content: prompt },
             ],
             temperature: 0.3,
-            ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+            ...(limit ? { max_tokens: limit } : {}),
         }),
     }, options.timeoutMs || 60000);
 
@@ -510,7 +511,7 @@ export async function callCustomApi(prompt, options = {}) {
     capture(data);
     if (data.choices && data.choices[0]) {
         if ((options.isMerged || options.rejectTruncated) && ['length', 'max_tokens'].includes(data.choices[0].finish_reason)) {
-            throw Object.assign(new Error('模型输出达到 token 上限，拒绝截断结果'), {raw:data.choices[0].message?.content});
+            throw Object.assign(new Error('模型输出达到 token 上限，拒绝截断结果'), {raw:data.choices[0].message?.content??data.choices[0].text,truncated:true});
         }
         return data.choices[0].message?.content || data.choices[0].text || '';
     }
@@ -526,7 +527,7 @@ export async function callEmbeddingApi(text, timeoutMs = 10000,batch) {
     const endpoint = normalizeEmbeddingEndpoint(embeddingEndpoint);
     if (settings.debugLogging) console.log('[BB-Memory] Embedding API 请求:', endpoint, embeddingModel);
 
-    return monitored(embeddingModel,{向量:text},{kind:"向量",batch},async capture=>{
+    return monitored(embeddingModel,{向量:text},{kind:"向量",batch:batch?.parentBatch||batch,floors:batch?.floors,version:batch?.version},async capture=>{
     const response = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: {
@@ -588,6 +589,9 @@ export async function testApiConnection(endpoint, apiKey, model) {
 // ═══ Embedding 生成 ═══
 
 let _lastEmbeddingErrorTime = 0;
+function vectorBatch({batch,origin}){
+    return {parentBatch:batch,floors:origin.floors,version:origin.version};
+}
 async function embedMemoryEntry(mem,batch) {
     const text = buildEmbeddingText(mem);
     if (!text) return null;
@@ -697,9 +701,14 @@ export function clearLastExtractFailedFloor() {
 export async function getPendingAutoCandidates(chatId=getChatId()) {
     return (await readQueue(chatId)).candidates.filter(c=>!c.slot||c.slot===slotOf(chatId));
 }
-export function clearPendingAutoCandidates(chatId, rows) {
+export async function clearPendingAutoCandidates(chatId, rows, discarded=false) {
     const ids = new Set(rows.map(c=>c.id));
-    return changeQueue(chatId,q=>{ q.candidates=q.candidates.filter(c=>!ids.has(c.id)); });
+    const counts=new Map();
+    await changeQueue(chatId,q=>{
+        for(const c of q.candidates)if(ids.has(c.id)&&c.origin)counts.set(c.origin.requestId,(counts.get(c.origin.requestId)||0)+1);
+        q.candidates=q.candidates.filter(c=>!ids.has(c.id));
+    });
+    if(discarded)for(const [id,n] of counts)await noteUsage(id,{resolve:true,kept:n,pending:-n});
 }
 async function queueCandidates(chatId,ex,candidates) {
     const version = ex.version || rowVersion(chatId,ex);
@@ -1423,7 +1432,7 @@ export async function attachEntryEmbedding(entry, options = {}) {
     if (!settings.embeddingEnabled || !settings.embeddingEndpoint) return entry;
     if (!force && Array.isArray(entry.embedding) && entry.embedding.length) return entry;
     if (!force && entry.embeddingRef?.id) return entry;
-    const embedding = await embedMemoryEntry(entry);
+    const embedding = await embedMemoryEntry(entry,options.batch);
     return embedding ? { ...entry, embedding } : entry;
 }
 
@@ -1630,8 +1639,7 @@ function inputDetail(text,known=0){
     }
     return '原文 '+text.length+' · 角色卡 '+counts.角色卡+' · 世界书 '+counts.世界书+' · 已知条目 '+known+' 字';
 }
-async function callMergedExtraction(chatId, userMessage, aiMessage, sourceInfo = {}, options={}) {
-    const verify=options.verify||watchSource(chatId,[sourceInfo.sourceFloor]);
+async function mergedInput(chatId,userMessage,aiMessage,sourceInfo){
     const settings = getSettings();
     const styleBias = getStyleBias();
     const calDesc = await getCalendarDescription(chatId);
@@ -1645,22 +1653,43 @@ async function callMergedExtraction(chatId, userMessage, aiMessage, sourceInfo =
         })+'\nreadOnly 为人工保护。若有明确矛盾，仅用 rewrite 提出修改并在 reason 说明原文依据，不可解锁。'+(story.enabled(settings)?'\n已有故事线有新进展时，在 timeline 输出 n 原线名、existingId 当前上下文中的线 ID、entries 仅新增节点。人物换称呼仍用原 ID。不要另建人物或关系线，不确定归属则只记事实。':'');
     if(!prompt.includes(payload))extractionContext.entries={};
 
+    return {prompt,settings,extractionContext,payload};
+}
+
+// The legacy floor actions delete the old exchange first. Confirm before touching it.
+export async function confirmFloorReplacement(chatId,floor,userMessage,aiMessage){
+    const verify=watchSource(chatId,[floor]);
+    const {prompt,settings}=await mergedInput(chatId,userMessage,aiMessage,{sourceFloor:floor});
+    const system=fillPromptTemplate(getPromptTemplate(settings,'extract.apiJsonSystem',DEFAULT_API_JSON_SYSTEM_PROMPT),{formatHint:'纯JSON对象'});
+    verify();
+    const limit=requestLimit('retry');
+    return globalThis.confirm?.('将删除第 '+floor+' 楼原提取并重新请求，可能产生费用。预计输入约 '+
+        (estimate(prompt)+estimate(system)+8)+' tokens'+(limit?'，输出上限 '+limit:'')+'。继续？');
+}
+
+async function callMergedExtraction(chatId, userMessage, aiMessage, sourceInfo = {}, options={}) {
+    const verify=options.verify||watchSource(chatId,[sourceInfo.sourceFloor]);
+    const {prompt,settings,extractionContext,payload}=await mergedInput(chatId,userMessage,aiMessage,sourceInfo);
     verify();
     const ex=options.exchange;
     const origin=extractionOrigin(chatId,[ex?.userIndex,sourceInfo.sourceFloor],options.originalRequestId);
     if(ex){ex.requestId=origin.requestId;ex.origin=origin;}
-    const responseText = options.repair ?? await callApi(prompt, { isMerged:true,requestId:origin.requestId,kind:options.mode||'自动提取',batch:options.batch,verify,detail:inputDetail(userMessage+cleanAiMessage(aiMessage),payload.length) });
+    const batch=options.batch||{};
+    const responseText = options.repair ?? await callApi(prompt, { isMerged:true,origin,requestId:origin.requestId,
+        holdAnomaly:true,confirmRetry:options.confirmRetry,kind:options.mode||'主动审核提取',batch,verify,detail:inputDetail(userMessage+cleanAiMessage(aiMessage),payload.length) });
     if(ex)ex.responseText=responseText;
     verify();
     if (String(getChatId() || '') !== String(chatId)) throw new Error('聊天已切换，本轮提取结果未写入');
     if (responseText && responseText.trim().toUpperCase()==='META_DIALOGUE') {
         console.log('[BB-Memory] 检测到纯元对话，跳过提取');
+        await noteUsage(origin.requestId,{outcome:'已跳过'});
         return { isMetaDialogue: true, results: null };
     }
     options.verify?.();
+    if(options.repair!=null)await noteUsage(origin.requestId,{repaired:1});
     const results = checkedResult(responseText,userMessage.length+aiMessage.length,options.repair!=null);
     story.continueLines(results,extractionContext,settings);
-    results.reviewSource={origin,responseText,verify};
+    results.reviewSource={origin,responseText,verify,batch};
     results.extractionContext = extractionContext;
     return { isMetaDialogue: false, results };
 }
@@ -1696,7 +1725,7 @@ async function saveExtractedLocations(chatId, locations, sourceInfo = {}, stage)
         if (String(getChatId() || '') !== String(chatId)) throw new Error('聊天已切换，停止保存地图地点');
         const key = String(location?.name || '').trim().toLowerCase();
         if (!key || byName.has(key)) continue;
-        const embedded = await attachEntryEmbedding(location);
+        const embedded = await attachEntryEmbedding(location,{batch:stage?.usage});
         const saved = await addLocation(chatId, { ...embedded, edges: [], ...sourceInfo }, stage);
         byName.set(key, saved);
         created.push({ entry: saved, edges: location.edges || [] });
@@ -1714,7 +1743,8 @@ async function saveExtractedLocations(chatId, locations, sourceInfo = {}, stage)
     return created.length;
 }
 
-function reportInbox(chatId,origin,updates,added,review=false){
+async function reportInbox(chatId,origin,updates,added,review=false){
+    if(!updates.failed)await noteUsage(origin.requestId,{added:review?0:added,pending:review?added:0,resolve:true});
     if(!updates.pending&&!updates.failed&&!(review&&added))return;
     const summary=(review?'新增待审 ':'新增已存 ')+added+' · 已应用变更 '+(updates.applied||0)
         +' · 变更待审 '+updates.pending+' · 待修复 '+(updates.failed||0);
@@ -1738,23 +1768,24 @@ async function extractMergedStage(chatId, userMessage, aiMessage, sourceInfo, pr
         const updateResult = await processExtractionUpdates(chatId, results.ops, results.extractionContext,results.reviewSource);
         return await serializeExtractionWrite(async () => {
         const stage=await prepareInserts(chatId,progressContext.verify);
+        stage.usage=vectorBatch(results.reviewSource);
         reportProgress('save-entities', 2, 5, '正在保存 NPC/物品/里程碑/时间线...', progressContext);
         for (const npc of results.npc) {
-            const embedding = hasEmbedding ? await embedMemoryEntry(npc) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(npc,stage.usage) : null;
             const saved = await saveNewEntity(chatId, 'npc', { ...npc, embedding }, sourceInfo || {}, stage);
             if (saved.action !== 'skipped') {
                 total++;
             }
         }
         for (const item of results.items) {
-            const embedding = hasEmbedding ? await embedMemoryEntry(item) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(item,stage.usage) : null;
             const saved = await saveNewEntity(chatId, 'item', { ...item, embedding }, sourceInfo || {}, stage);
             if (saved.action !== 'skipped') {
                 total++;
             }
         }
         for (const milestone of results.milestones || []) {
-            const embedding = hasEmbedding ? await embedMemoryEntry(milestone) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(milestone,stage.usage) : null;
             if (await saveNewMilestone(chatId, { ...milestone, embedding, ...(sourceInfo || {}) }, stage)) total++;
         }
         // v8.7.0 地点提取
@@ -1771,7 +1802,7 @@ async function extractMergedStage(chatId, userMessage, aiMessage, sourceInfo, pr
         }
         await stage.flush();
         await afterStorySave(chatId,[sourceInfo],updateResult.applyResult?.applied);
-        reportInbox(chatId,results.reviewSource.origin,updateResult,total);
+        await reportInbox(chatId,results.reviewSource.origin,updateResult,total);
         reportProgress('summarize', 4, 5, '正在汇总结果...', progressContext);
         console.log('[BB-Memory] 合并提取: NPC' + results.npc.length + '/物品' + results.items.length + '/里程碑' + (results.milestones || []).length + '/时间线' + (results.timeline || []).length + '/记忆' + limited.length + ' (保存' + total + '条)');
         reportProgress('done', 5, 5, '提取完成', progressContext);
@@ -1789,13 +1820,19 @@ async function extractMergedStage(chatId, userMessage, aiMessage, sourceInfo, pr
         if (typeof globalThis.bbShowErrorPopup === 'function') {
             globalThis.bbShowErrorPopup('AI 提取失败', e.message || '未知错误', '端点: ' + (getSettings().autoGenMode === 'custom' ? (getSettings().autoGenEndpoint || '未配置') : '主 API'));
         }
-        return { failed: true, raw:e.raw, error: e.message || '未知错误', total: 0 };
+        return { failed: true, raw:e.raw, blocked:e.blocked, error: e.message || '未知错误', total: 0 };
     }
 }
 
 
 
 // ═══ 自动提取调度（窗口入队 + 合并提取）═══
+
+async function recordFailure(ex,error){
+    const outcome=/来源|存档|切换/.test(error.message)?'来源变化':/截断|输出异常/.test(error.message)?'待修复':
+        error.raw!=null?'解析失败':ex.responseText!=null?'写入失败':'待修复';
+    await noteUsage(ex.requestId,{outcome});
+}
 
 async function processLatestExchange(chatId) {
     // 先同步窗口状态，将超出保留窗口的完整 exchange 标记为待提取
@@ -1817,7 +1854,7 @@ async function processLatestExchange(chatId) {
     const batchCount = Math.min(settings.batchExtractionCount || 1, exchanges.length);
     const batch = exchanges.slice(0, batchCount);
     const taskFloors = batch.map(ex => ex.aiIndex);
-    const budget={used:0};
+    const budget={used:0,parallel:batch.length>1&&confirmMode!=='active'||settings.realtimeEnabled&&settings.realtimeExtractEnabled};
     for(const ex of batch)ex.batch=budget;
     const taskId = beginExtractionProgress({
         mode: 'auto',
@@ -1869,7 +1906,7 @@ async function processLatestExchange(chatId) {
                     if (candidates.length > 0) {
                         await queueCandidates(chatId,ex,candidates);
                     }
-                    reportInbox(chatId,results.reviewSource.origin,updates,candidates.length,true);
+                    await reportInbox(chatId,results.reviewSource.origin,updates,candidates.length,true);
                     succeeded.push(ex);
                     updateExtractionProgress(taskId, { floor: ex.aiIndex, phase: 'done', current: 5, text: '提取完成，等待用户审核' });
                 } catch (e) {
@@ -1948,7 +1985,10 @@ async function processLatestExchange(chatId) {
         }
     }
 
-    for (const item of failed) await saveIssue(chatId,item.ex,'main',item.error);
+    for (const item of failed) {
+        await recordFailure(item.ex,item.error);
+        await saveIssue(chatId,item.ex,'main',item.error);
+    }
     // v8.0.0 批量标记所有成功处理的 exchange
     for (const ex of succeeded) {
         if (String(getChatId() || '') !== String(chatId)) break;
@@ -2054,7 +2094,7 @@ async function saveInitialThreads(chatId, threads, sourceInfo, result, stage) {
         if (String(getChatId() || '') !== String(chatId)) throw new Error('聊天已切换，停止保存时间线');
         const key = String(thread?.name || '').trim().toLowerCase();
         if (!key || names.has(key) || thread.id || thread.existingId) { result.skipped++; continue; }
-        const entry = await attachEntryEmbedding(thread);
+        const entry = await attachEntryEmbedding(thread,{batch:stage?.usage});
         const saved = await upsertTimeline(chatId, { ...entry, ...sourceInfo }, stage);
         names.add(key);
         result.timeline = (result.timeline || 0) + 1;
@@ -2078,6 +2118,7 @@ export async function saveInitialExtractionResult(chatId, data, options = {}) {
 
 async function saveInitialExtractionResultUnlocked(chatId, data, options = {}) {
     const stage=await prepareInserts(chatId);
+    stage.usage={};
     const selected = normalizeInitialPillars(options.selectedPillars);
     const dataForSave = selected.has('timeline') ? filterTimelineCoveredByThreads(data) : data;
     const sourceInfo = {
@@ -2092,7 +2133,7 @@ async function saveInitialExtractionResultUnlocked(chatId, data, options = {}) {
     if (selected.has('npc')) {
         for (const npc of (dataForSave?.npc || [])) {
             if (!npc?.name) continue;
-            const embedding = hasEmbedding ? await embedMemoryEntry(npc) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(npc,stage.usage) : null;
             const saved = await saveNewEntity(chatId, 'npc', { ...npc, embedding }, sourceInfo, stage);
             if (saved.action === 'merged') result.merged++;
             else if (saved.action === 'skipped') result.skipped++;
@@ -2102,7 +2143,7 @@ async function saveInitialExtractionResultUnlocked(chatId, data, options = {}) {
     if (selected.has('items')) {
         for (const item of (dataForSave?.items || [])) {
             if (!item?.name) continue;
-            const embedding = hasEmbedding ? await embedMemoryEntry(item) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(item,stage.usage) : null;
             const saved = await saveNewEntity(chatId, 'item', { ...item, embedding }, sourceInfo, stage);
             if (saved.action === 'merged') result.merged++;
             else if (saved.action === 'skipped') result.skipped++;
@@ -2112,7 +2153,7 @@ async function saveInitialExtractionResultUnlocked(chatId, data, options = {}) {
     if (selected.has('milestones')) {
         for (const milestone of (dataForSave?.milestones || [])) {
             if (!milestone?.event) continue;
-            const embedding = hasEmbedding ? await embedMemoryEntry(milestone) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(milestone,stage.usage) : null;
             if (await saveNewMilestone(chatId, { ...milestone, embedding, ...sourceInfo }, stage)) result.milestones++;
         }
     }
@@ -2138,6 +2179,7 @@ export async function extractFromContext(chatId, contextText, options = {}) {
     const sourceFloors=options.sourceFloors||(taskMode==='switch'?[options.floor]:taskFloors);
     const verify=watchSource(chatId,sourceFloors);
     const origin=extractionOrigin(chatId,sourceFloors,options.originalRequestId);
+    const batch=options.batch||{};
     let responseText;
     const ownsTask = !options.taskId;
     const taskId = options.taskId || beginExtractionProgress({
@@ -2175,15 +2217,17 @@ export async function extractFromContext(chatId, contextText, options = {}) {
 
     try {
         verify();
-        responseText = options.repair ?? await callApi(prompt, { isMerged:true,requestId:origin.requestId,kind:taskMode,batch:options.batch,verify,detail:inputDetail(contextText,payload.length) });
+        responseText = options.repair ?? await callApi(prompt, { isMerged:true,origin,holdAnomaly:true,requestId:origin.requestId,kind:taskMode,batch,verify,detail:inputDetail(contextText,payload.length) });
         verify();
         if (String(getChatId() || '') !== String(chatId)) throw new Error('聊天已切换，本轮提取结果未写入');
         if (responseText && responseText.trim().toUpperCase()==='META_DIALOGUE') {
+            await noteUsage(origin.requestId,{outcome:'已跳过'});
             console.log('[BB-Memory] 批量提取检测到纯元对话，跳过');
             notify('done', 5, '提取完成（纯元对话已跳过）');
             if (ownsTask) completeExtractionProgress(taskId, results, '提取完成（纯元对话已跳过）');
             return results;
         }
+        if(options.repair!=null)await noteUsage(origin.requestId,{repaired:1});
         const parsed = checkedResult(responseText,contextText.length,options.repair!=null);
         story.continueLines(parsed,extractionContext,settings);
         const updateResult = await processExtractionUpdates(chatId, parsed.ops, extractionContext,{origin,responseText,verify});
@@ -2193,21 +2237,22 @@ export async function extractFromContext(chatId, contextText, options = {}) {
         notify('parse', 1, '正在解析提取结果...');
         await serializeExtractionWrite(async () => {
         const stage=await prepareInserts(chatId,verify);
+        stage.usage=vectorBatch({batch,origin});
         notify('save-entities', 2, '正在保存 NPC/物品/里程碑/时间线...');
 
         // v7.7.1 合并提取：一次 API 调用获取全部四柱
         for (const npc of parsed.npc) {
-            const embedding = hasEmbedding ? await embedMemoryEntry(npc) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(npc,stage.usage) : null;
             const saved = await saveNewEntity(chatId, 'npc', { ...npc, embedding }, sourceInfo || {}, stage);
             if (saved.action !== 'skipped') results.npc++;
         }
         for (const item of parsed.items) {
-            const embedding = hasEmbedding ? await embedMemoryEntry(item) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(item,stage.usage) : null;
             const saved = await saveNewEntity(chatId, 'item', { ...item, embedding }, sourceInfo || {}, stage);
             if (saved.action !== 'skipped') results.items++;
         }
         for (const milestone of parsed.milestones || []) {
-            const embedding = hasEmbedding ? await embedMemoryEntry(milestone) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(milestone,stage.usage) : null;
             if (await saveNewMilestone(chatId, { ...milestone, embedding, ...(sourceInfo || {}) }, stage)) results.milestones++;
         }
         results.locations += await saveExtractedLocations(chatId, parsed.locations, sourceInfo, stage);
@@ -2225,17 +2270,18 @@ export async function extractFromContext(chatId, contextText, options = {}) {
         await afterStorySave(chatId,[sourceInfo],updateResult.applyResult?.applied);
         });
         const added=results.npc+results.items+results.milestones+results.locations+results.timeline+results.memories;
-        reportInbox(chatId,origin,updateResult,added);
+        await reportInbox(chatId,origin,updateResult,added);
         notify('summarize', 4, '正在汇总提取结果...');
         notify('done', 5, '提取完成');
         if (ownsTask) completeExtractionProgress(taskId, results, '提取完成');
     } catch (e) {
         console.warn('[BB-Memory] 合并提取失败:', e.message);
+        await noteUsage(origin.requestId,{outcome:e.held?'待修复':e.raw!=null?'解析失败':responseText!=null?'写入失败':'待修复'});
         if(e.raw!=null||responseText!=null){
             verify();
-            await storeIssue(chatId,{part:'manual',origin,slot:origin.slot,version:origin.version,floor:sourceFloors.at(-1),
+            await storeIssue(chatId,{part:'manual',at:Date.now(),origin,slot:origin.slot,version:origin.version,floor:sourceFloors.at(-1),
                 mode:taskMode,sourceInfo,reason:e.message,raw:e.raw??responseText},verify);
-            reportInbox(chatId,origin,{pending:0,failed:1},0);
+            await reportInbox(chatId,origin,{pending:0,failed:1},0);
         }else globalThis.bbShowErrorPopup?.('AI 提取失败',e.message || '未知错误','请检查设置和用量保护');
         results.failed = true;
         results.error = e.message || '未知错误';
@@ -2318,18 +2364,18 @@ export async function reextractFloor(chatId, floor, options = {}) {
                 const candidates = buildExtractedCandidates(extracted.results, chatId, sourceInfo);
                 const updates=await processExtractionUpdates(chatId, extracted.results.ops, extracted.results.extractionContext,extracted.results.reviewSource);
                 if (candidates.length) await queueCandidates(chatId,ex,candidates);
-                reportInbox(chatId,extracted.results.reviewSource.origin,updates,candidates.length,true);
+                await reportInbox(chatId,extracted.results.reviewSource.origin,updates,candidates.length,true);
                 await markExchangeExtracted(ex.userIndex, ex.aiIndex, ex.hash, ex.extraIndices);
                 result = { pendingReview: candidates.length, total: candidates.length };
             }
         } else {
             result = await extractMergedStage(chatId, ex.userMessage, ex.aiMessage, sourceInfo, {
                 taskId,
-                mode: options.mode || 'retry', repair:options.repair, originalRequestId:options.originalRequestId, verify:ex.verify, exchange:ex,
+                mode: options.mode || 'retry', repair:options.repair, originalRequestId:options.originalRequestId, confirmRetry:options.confirmRetry, verify:ex.verify, exchange:ex,
                 floors: [floor],
                 floor,
             });
-            if (result?.failed) throw Object.assign(new Error(result.error || 'AI 提取失败'),{raw:result.raw});
+            if (result?.failed) throw Object.assign(new Error(result.error || 'AI 提取失败'),{raw:result.raw,blocked:result.blocked});
             if (result?.isMetaDialogue) {
                 await markExchangeMetaSkipped(ex.userIndex, ex.aiIndex, ex.hash, 'retry', ex.extraIndices);
                 notifyMetaDialogueFloor(ex.aiIndex);
@@ -2349,7 +2395,8 @@ export async function reextractFloor(chatId, floor, options = {}) {
         return result;
     } catch (error) {
         lastExtractFailedFloor = floor;
-        await saveIssue(chatId,ex,'main',error);
+        await recordFailure(ex,error);
+        if(!error.blocked||!options.confirmRetry)await saveIssue(chatId,ex,'main',error);
         failExtractionProgress(taskId, error, `第 ${floor} 层重新提取失败：${error.message || '未知错误'}`);
         setTimeout(() => refreshExtractionMarkers(), 100);
         throw error;
@@ -2460,7 +2507,7 @@ async function saveMemoryCandidate(chatId, mem, sourceInfo = {}, stage) {
     const duplicate = allMemories.find(entry => !entry.archived && entry.storyTime === mem.storyTime
         && String(entry.content || entry.summary || '').trim() === String(mem.content || mem.summary || '').trim());
     if (duplicate || mem.existingId || mem.id) return { saved: 0, merged: 0, skipped: 1, entry: duplicate || null };
-    const embedded = await attachEntryEmbedding(mem);
+    const embedded = await attachEntryEmbedding(mem,{batch:stage?.usage});
     const saved = await addMemory(chatId, { ...embedded, memoryTier: mem.memoryTier || 'stable', source: mem.source || 'auto', ...sourceInfo }, stage);
     return { saved: 1, merged: 0, entry: saved };
 }
@@ -2479,20 +2526,30 @@ async function saveExtractedCandidatesUnlocked(chatId, candidates, onProgress) {
     }
     const settings = getSettings();
     const hasEmbedding = settings.embeddingEnabled && settings.embeddingEndpoint;
-    let done = 0;
+    const decisions=new Map();
+    let done = 0,previous=0;
     const reportCandidateProgress = (candidate) => {
+        if(candidate.origin){
+            const id=candidate.origin.requestId,entry=decisions.get(id)||{added:0,kept:0,pending:0,resolve:true};
+            entry.pending--;entry.added+=result.total-previous;
+            if(result.total===previous)entry.kept++;
+            decisions.set(id,entry);
+        }
+        previous=result.total;
         done++;
         if (onProgress) onProgress(done, selected.length, result, candidate);
     };
 
+    const reviewBatch={};
     for (const candidate of selected) {
+        stage.usage=candidate.origin?vectorBatch({batch:reviewBatch,origin:candidate.origin}):reviewBatch;
         const pillar = normalizeCandidatePillar(candidate);
         const payload = getCandidatePayload(candidate);
         const sourceInfo = getCandidateSourceInfo(candidate);
 
         if (pillar === 'npc') {
             if (!payload.name) { result.skipped++; reportCandidateProgress(candidate); continue; }
-            const embedding = hasEmbedding ? await embedMemoryEntry(payload) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(payload,stage.usage) : null;
             const saved = await saveNewEntity(chatId, 'npc', { ...payload, embedding }, sourceInfo, stage);
             if (saved.action === 'merged') result.merged++;
             else if (saved.action === 'skipped') result.skipped++;
@@ -2502,7 +2559,7 @@ async function saveExtractedCandidatesUnlocked(chatId, candidates, onProgress) {
             }
         } else if (pillar === 'item') {
             if (!payload.name) { result.skipped++; reportCandidateProgress(candidate); continue; }
-            const embedding = hasEmbedding ? await embedMemoryEntry(payload) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(payload,stage.usage) : null;
             const saved = await saveNewEntity(chatId, 'item', { ...payload, embedding }, sourceInfo, stage);
             if (saved.action === 'merged') result.merged++;
             else if (saved.action === 'skipped') result.skipped++;
@@ -2512,7 +2569,7 @@ async function saveExtractedCandidatesUnlocked(chatId, candidates, onProgress) {
             }
         } else if (pillar === 'milestone') {
             if (!payload.event && !payload.summary) { result.skipped++; reportCandidateProgress(candidate); continue; }
-            const embedding = hasEmbedding ? await embedMemoryEntry(payload) : null;
+            const embedding = hasEmbedding ? await embedMemoryEntry(payload,stage.usage) : null;
             if (await saveNewMilestone(chatId, { ...payload, embedding, ...sourceInfo }, stage)) {
                 result.milestones++; result.total++;
             } else result.skipped++;
@@ -2540,6 +2597,7 @@ async function saveExtractedCandidatesUnlocked(chatId, candidates, onProgress) {
     }
 
     await stage.flush();
+    for(const [id,decision] of decisions)await noteUsage(id,decision);
     await afterStorySave(chatId,selected.map(getCandidateSourceInfo));
     return result;
 }

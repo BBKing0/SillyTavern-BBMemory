@@ -933,6 +933,11 @@ export function refreshExtractionMarkers() {
                     const hash = msg._bbmem_exchangeHash || computeExchangeHash(userText, msg.mes || '');
                     const sourceOptions = buildFloorSourceOptions(chatId, msg, idx);
                     const store = await import('./memory-store.js');
+                    const {confirmFloorReplacement}=await import('./auto-generator.js');
+                    if(!await confirmFloorReplacement(chatId,idx,userText,msg.mes||'')){
+                        showInlineToast(block,'已取消，保留旧记忆','info');
+                        return;
+                    }
                     await store.deleteByExchange(chatId, hash, sourceOptions);
                     await unmarkExchangeProcessed(chatId, hash); // v6.1.6: 清除已处理标记
                     msg._bbmem_extracted = false;

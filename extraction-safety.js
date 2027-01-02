@@ -81,7 +81,7 @@ export async function storeIssue(chatId,item,verify) {
 }
 export async function saveIssue(chatId,ex,part,error,raw='') {
     const version=ex.version || rowVersion(chatId,ex);
-    const item={version,part,slot:ex.origin?.slot??slotOf(chatId),origin:ex.origin,requestId:ex.requestId,floor:ex.aiIndex,user:ex.userIndex,hash:ex.hash,
+    const item={version,part,slot:ex.origin?.slot??slotOf(chatId),origin:ex.origin,requestId:part==='main'?ex.requestId:ex.rtRequestId,at:Date.now(),floor:ex.aiIndex,user:ex.userIndex,hash:ex.hash,
         reason:String(error?.message||error).slice(0,400),raw:String(raw||error?.raw||(part==='main'&&ex.responseText)||'')};
     await storeIssue(chatId,item);
     globalThis.bbMemoryShowToast?.('第 '+item.floor+' 楼'+(part==='main'?'主提取':'实时抓取')+'已暂停，可在「提取待办」处理','warning');

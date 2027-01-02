@@ -1,3 +1,4 @@
+import { noteUsage } from './usage-history.js';
 import { checkLocked, isProtected, same } from './protection.js';
 import { newExtractionId, changeQueue, readQueue, slotOf, watchSource, sourceVersion, inOrder } from './extraction-safety.js';
 /** Explicit AI changes use the existing review UI, snapshots and reference repair. */
@@ -192,6 +193,7 @@ export async function processExtractionUpdates(chatId, rawOps, context, options 
                 (q.suggestions??=[]).push(...suggestions);
                 if(options.responseText)(q.outputs??={})[origin.requestId]=options.responseText;
             },verify);
+            if(!options.correctedId)await noteUsage(origin.requestId,{pending:suggestions.length,outcome:'待审核'});
         }
         const result={...parsed,applied:0,pending:suggestions.length,suggestions:suggestions.length};
         if(!parsed.ops.length)return result;
@@ -203,6 +205,7 @@ export async function processExtractionUpdates(chatId, rawOps, context, options 
             await updateDrafts(chatId,batches=>[...batches,batch],verify);
             globalThis.bbMemoryRefreshInbox?.(chatId);
             result.pending+=parsed.ops.length;
+            if(!options.correctedId)await noteUsage(origin.requestId,{pending:parsed.ops.length,outcome:'待审核'});
             // Direct callers have no generator completion event to open the review.
             if(!options.origin)void reviewPendingExtractionUpdates(chatId,options).catch(e=>notify(e.message,'error'));
             return result;
@@ -212,6 +215,7 @@ export async function processExtractionUpdates(chatId, rawOps, context, options 
         await changeQueue(chatId,q=>{
             (q.completedOps??=[]).push(...parsed.ops.filter(op=>completed.has(signature(op))).map(op=>op.extractionKey));
         },verify);
+        await noteUsage(origin.requestId,{updated:completed.size,resolve:true});
         if(applied.failed.length)throw Error('条目变更部分失败，已应用 '+completed.size+' 项。可在提取待办恢复剩余项');
         return {...result,applied:completed.size,applyResult:applied};
     });
@@ -255,6 +259,7 @@ export function reviewPendingExtractionUpdates(chatId, options = {}) {
             }
             const done=new Set(review.applyResult?.applied.map(signature)??batch.ops.map(signature));
             await changeQueue(chatId,q=>{(q.completedOps??=[]).push(...batch.ops.filter(op=>done.has(signature(op))).map(op=>op.extractionKey).filter(Boolean));});
+            await noteUsage(batch.origin?.requestId,{pending:-done.size,updated:review.applyResult?done.size:0,kept:review.applyResult?0:done.size,resolve:true});
             if (review.applyResult) {
                 const applied = new Set((review.applyResult.applied || []).map(op => `${op.pillar}|${op.op}|${op.ids.join(',')}`));
                 await updateDrafts(chatId, list => list.map(entry => entry.id !== batch.id ? entry : {
